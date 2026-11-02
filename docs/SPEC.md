@@ -228,3 +228,235 @@ table. These columns are excluded from the model matrix. `test_leakage.py` asser
   (`FIXED_THRESHOLD_GBP = 200`). Report it in a separate table.
 - `features.py` stores the continuous `price_t` only. Labels are created inside `train_eval.py`
   per fold, which is what makes the threshold leak-free.
+
+---
+
+## 6. Features (`X_t`, all computed at `d = t − 60 min`)
+
+Let `snap(ds, x)` be the as-of value of dataset `ds` for delivery time `x`, using the vintage
+available at `d` (§4.2–4.4). Let `P(s)`, `NIV(s)` and `F(s, fuel)` be prices, net imbalance volume
+and FUELHH generation reindexed to the spine. Let `kP = PRICE_LAG_MIN/30` and `kF = FUELHH_LAG_MIN/30`
+be shift counts in periods.
+
+### 6.1 Forecasted supply and demand at `t`
+
+| Name | Definition |
+|---|---|
+| `wind_fc_mw` | `snap(WINDFOR, t)` |
+| `demand_fc_mw` | `snap(DATL, t)` |
+| `wind_penetration` | `wind_fc_mw / demand_fc_mw` (NaN if demand ≤ 0 or missing) |
+| `residual_load_mw` | `demand_fc_mw − wind_fc_mw` |
+| `wind_fc_age_min` | `(d − wind_fc_mw__publish_time)` in minutes |
+| `demand_fc_age_min` | `(d − demand_fc_mw__publish_time)` in minutes |
+
+### 6.2 Expected ramps (same snapshot at `d`)
+
+| Name | Definition |
+|---|---|
+| `demand_ramp_1h` | `snap(DATL, t) − snap(DATL, t − 60m)` |
+| `demand_ramp_3h` | `snap(DATL, t) − snap(DATL, t − 180m)` |
+| `wind_ramp_1h` | `snap(WINDFOR, t) − snap(WINDFOR, t − 60m)` |
+| `wind_ramp_3h` | `snap(WINDFOR, t) − snap(WINDFOR, t − 180m)` |
+
+All four use the vintage available at `d`, not the vintage that was latest at `t − 60m` or `t − 180m`.
+
+### 6.3 Lagged wind forecast error (momentum)
+
+Define the realised error for period `s` as `err(s) = F(s, WIND) − pre_fc(s)`. Here `pre_fc(s)` is the
+WINDFOR value for `s` from the latest vintage with `publishTime ≤ s − 60 min`, i.e. the forecast
+that `s`'s own decision would have used.
+
+| Name | Definition |
+|---|---|
+| `wind_err_lag1` | `err(t − FUELHH_LAG_MIN)` (default `t − 90`) |
+| `wind_err_lag2` | `err(t − FUELHH_LAG_MIN − 30m)` (default `t − 120`) |
+| `wind_err_mean_3h` | mean of `err` over the 6 periods ending at `t − FUELHH_LAG_MIN` (min 4 non-null) |
+
+The FUELHH `publishTime ≤ d` mask applies to every period used.
+
+### 6.4 Recent price and thermal tightness state
+
+| Name | Definition |
+|---|---|
+| `price_last` | `P(t − PRICE_LAG_MIN)` |
+| `price_prev` | `P(t − PRICE_LAG_MIN − 30m)` |
+| `niv_last` | `NIV(t − PRICE_LAG_MIN)` |
+| `price_std_24h` | std of `P` over the 48 periods ending at `t − PRICE_LAG_MIN` (min 36 non-null) |
+| `price_max_24h` | max over the same window |
+| `ccgt_share` | `F(s, CCGT) / Σ_{non-INT} F(s, ·)` at `s = t − FUELHH_LAG_MIN` |
+| `interconnector_mw` | `Σ_{INT*} F(s, ·)` at the same `s` |
+
+Implementation pattern: build `P` as a Series on the full spine, then
+`P.rolling(48, min_periods=36).std().shift(kP)`. Shift **after** rolling, so the window ends at the
+lag.
+
+### 6.5 Calendar (deterministic functions of `t`; no leakage risk)
+
+`hour_sin`, `hour_cos` from UTC fractional hour `(h + m/60)/24`. `local_hour_sin`, `local_hour_cos`
+from Europe/London clock time, because load follows the clock. `dow_sin`, `dow_cos` (UTC weekday / 7).
+`is_weekend`. `month_sin`, `month_cos`. `halfhour_utc_idx` (0–47) is an integer used by Baseline 1
+only.
+
+### 6.6 Output table: `data/processed/features_spine.parquet`
+
+Columns: `t` (UTC, unique, sorted), all features above, `price_t`, `niv_t` (diagnostic only, never a
+feature), and the audit `*__publish_time` columns. `config.FEATURE_COLUMNS` is the explicit list the
+models use. **The model matrix is selected by that list, never by "all columns except ..."**.
+
+Also write `data/processed/dq_report.json` containing: spine length, per-column null rate, number of
+spine rows with no price, forecast-age percentiles (p50/p95/max), the measured FUELHH publish delay
+summary, and the per-local-day period counts that were not 46/48/50.
+
+---
+
+## 7. Models
+
+All three models consume the same rows. Baseline 1 uses only `halfhour_utc_idx` and `is_weekend`.
+
+1. **Baseline 1: seasonal prior.** The spike rate per (`halfhour_utc_idx`, `is_weekend`) cell on the
+   training window, with Laplace smoothing `(k + 1)/(n + 2)`.
+2. **Baseline 2: L2 logistic regression.**
+   `Pipeline([SimpleImputer(strategy="median"), StandardScaler(), LogisticRegression(C=1.0, max_iter=2000)])`
+   on `FEATURE_COLUMNS`. Not calibrated.
+3. **Primary: calibrated LightGBM.**
+   ```python
+   LGBM_PARAMS = dict(objective="binary", learning_rate=0.03, n_estimators=500, max_depth=5,
+                      num_leaves=23, min_child_samples=50, subsample=0.8, subsample_freq=1,
+                      colsample_bytree=0.8, reg_lambda=1.0, random_state=42, deterministic=True,
+                      verbose=-1)
+   ```
+   No `is_unbalance` or `scale_pos_weight`, because they distort probabilities. NaNs are passed
+   through natively.
+
+### 7.1 Calibration (inner chronological split)
+
+Within each fold's training window, `cal` = the last `CAL_MONTHS = 2` calendar months and `core` =
+everything before. Fit LightGBM on `core` and predict raw scores on `cal`. Then fit:
+
+- **isotonic** (primary): `IsotonicRegression(out_of_bounds="clip", y_min=0, y_max=1)` on (raw, y_cal);
+- **sigmoid** (sensitivity): 1-D `LogisticRegression` on `logit(clip(raw, 1e-6, 1−1e-6))`.
+
+Score the test month with `calibrator(lgbm_core.predict_proba(X_test)[:, 1])`. Implement calibration
+by hand as above, not with `CalibratedClassifierCV`, which assumes non-temporal CV. If `cal` has fewer
+than 30 positives, fall back to sigmoid for that fold and log it.
+
+---
+
+## 8. Walk-forward evaluation (`src/train_eval.py`)
+
+### 8.1 Folds
+
+- Data: 2024-01-01 → 2026-10-31 (34 months, ≈ 49,600 half-hours).
+- Initial training window is 12 months (2024-01 → 2024-12). The first test month is 2025-01.
+- Expanding window, one-month steps. The last test month is 2026-10, giving **22 folds**.
+- Fold `k`: `train = [2024-01-01, M_k)`, `test = [M_k, M_k + 1 month)`. All boundaries in UTC.
+- Assert `train.t.max() < test.t.min()` and that test sets don't overlap.
+
+### 8.2 Metrics (per fold and pooled over all out-of-sample predictions)
+
+| Metric | Implementation | Why |
+|---|---|---|
+| PR-AUC (primary) | `average_precision_score` | Rare-event ranking; not inflated by the ~95% negatives |
+| ROC-AUC | `roc_auc_score` | Secondary, for reference |
+| Brier score | `brier_score_loss` | Calibration plus sharpness |
+| Brier skill score | `1 − Brier/Brier_baseline1` | Skill over the seasonal prior |
+| Log loss | `log_loss` (clip 1e-15) | — |
+| Precision@top-5% | Per test month, flag the top `ceil(0.05·n)` rows by `p̂`; precision = mean `y` among them | Operational alert hit rate |
+| Reliability | 10 quantile bins: mean `p̂` vs observed rate, with counts | Is 60% really 60%? |
+| Latency | See §8.3 | Real-time readiness |
+
+Also report the test positive rate per fold. It drifts from 5% because `τ` comes from training data.
+
+### 8.3 Latency benchmark
+
+- **Batch:** wall time to build features for one month from cached raw tables and to score it. Use
+  median of 5 runs.
+- **Single row:** `score_single(t, raw, model)` builds `X_t` from raw tables filtered to a 3-day
+  lookback window and predicts. Report p50/p95 over 200 random `t` in ms, written to
+  `reports/latency.json`.
+
+### 8.4 Live scoring hook
+
+`python -m src.train_eval --score-latest` loads the model saved from the final fold
+(`reports/model_final.txt` plus the calibrator saved as a pickle). It refreshes the last 3 days of raw
+data via `ingest`, then prints `t`, `p̂_t` and the top 5 feature contributions for the next deliverable
+half-hour. Here `t` is the first spine slot with `t − 60 ≥ now`, rounded up to the next slot.
+
+### 8.5 Outputs in `reports/`
+
+- `metrics_by_fold.csv`: one row per (fold, model, threshold_mode).
+- `metrics_summary.json` and `summary.md`: pooled metrics table, models × metrics, for both threshold modes.
+- `predictions.parquet`: `t, fold, y, tau, p_baseline1, p_logreg, p_lgbm_raw, p_lgbm_iso, p_lgbm_sig`.
+- `reliability_lgbm.png`, `reliability_logreg.png`, `pr_curves.png`, `pr_auc_by_fold.png`.
+- `feature_importance_shap.png`: mean |SHAP| from LightGBM's built-in
+  `booster_.predict(X, pred_contrib=True)` on pooled test rows. No `shap` dependency needed.
+- `latency.json`, `tau_by_fold.csv`.
+- `train_eval` rewrites the results table in `README.md` between
+  `<!-- RESULTS:START -->` and `<!-- RESULTS:END -->`.
+
+---
+
+## 9. Test suite (offline by default)
+
+`tests/conftest.py` provides a synthetic generator of raw tables covering about 10 days that span the
+2025-03-30 clock change. It includes multiple WINDFOR vintages per day at hourly resolution, a daily
+DATL vintage, FUELHH with realistic publish delays and a few fuel types including two `INT*`, and
+prices. It uses seeded RNG and runs in under a second.
+
+### 9.1 `tests/test_leakage.py` (must exist exactly as specified; may be extended, never weakened)
+
+1. **Publish-time audit.** For every non-null `*__publish_time`: `≤ t − 60 min`.
+2. **Future perturbation invariance.** Pick 20 random target `t`. Multiply by 10 and add 999 to:
+   price and NIV rows with `startTime > t − PRICE_LAG_MIN`; FUELHH rows with
+   `startTime > t − FUELHH_LAG_MIN` or `publishTime > t − 60m`. This covers `t`, `t + 30m` and
+   `t + 60m` (the proposal's "t+1, t+2") and also the not-yet-published recent past. Rebuild the
+   features. Assert `X_t` is **bit-for-bit identical** using
+   `pd.testing.assert_series_equal(check_exact=True)` on `FEATURE_COLUMNS`.
+3. **Late-vintage injection.** Insert a WINDFOR and a DATL vintage with `publishTime = t − 59 min` and
+   absurd values for all delivery times. Assert `X_t` is unchanged.
+4. **Positive control.** Perturb `P(t − PRICE_LAG_MIN)` and assert `price_last` *changes*. Inject a
+   vintage at `t − 61 min` and assert `wind_fc_mw` *changes*. This shows tests 2–3 are not vacuous.
+5. **Batch/single-row parity.** `score_single`'s feature vector equals the batch row for the same
+   `t`, bit for bit.
+6. **Threshold isolation.** Changing test-month prices doesn't change `τ_fold` or any training label.
+
+### 9.2 Other tests
+
+- `test_spine.py`: the spine is regular, unique and UTC. Local dates 2025-03-30 and 2025-10-26 map to
+  46 and 50 periods. Round-trip SP ↔ UTC for both clock-change days.
+- `test_ingest.py`: uses mocked HTTP (`monkeypatch` on `Session.get`). Covers: an existing partition
+  makes no request; 429 then 200 retries and succeeds; Retry-After is honoured; 404 fails fast; the
+  write is atomic (no `*.tmp` remains); an empty day writes an empty, schema-correct file.
+- `test_train_eval.py`: folds are chronological with 22 folds over the full range; precision@k is
+  correct on a toy example; Baseline 1 probabilities are in (0, 1); the calibrator output is monotone;
+  the pipeline runs end-to-end on synthetic data in under 30 s.
+- `@pytest.mark.network` smoke tests: one day per endpoint returns the expected fields.
+
+---
+
+## 10. Known limitations (state these in the README)
+
+- **Price revisions.** The API serves the latest settlement-run System Price. Lagged price features
+  and labels may therefore reflect revisions published after `d`. This is a residual, documented
+  leakage channel. If M1 finds any way to see revision history, quantify how often prices change.
+- **FUELHH revisions.** If FUELHH rows are re-published, keep the earliest `publishTime` per
+  (`startTime`, `fuelType`) with `publishTime ≤ d`. If only the latest version is served, document it.
+- DATL is day-ahead only, so the demand forecast is up to about 36 h old at `d`.
+- No bank-holiday flag (optional in M8).
+
+---
+
+## 11. Changes from the original proposal
+
+| # | Original | Now | Reason |
+|---|---|---|---|
+| 1 | Lagged price "completed at or before t−60" | `startTime ≤ t − 120` | The period ending at `t − 60` is published up to 15 min after it ends, so it isn't available at `d` |
+| 2 | FUELHH lags at t−90 / t−120 assumed available | Same lags, plus a per-row `publishTime ≤ d` mask; `FUELHH_LAG_MIN` set from measured delays | Availability depends on actual publish delay |
+| 3 | WINDFOR treated as half-hourly | Per-vintage hourly→half-hourly interpolation | WINDFOR has hourly points, published up to 8×/day |
+| 4 | Ramps implicitly use latest forecasts | All ramp terms use the snapshot at `d` | Avoids mixing vintages from different decision times |
+| 5 | "Isotonic / Sigmoid" unspecified | Isotonic primary, sigmoid sensitivity, manual fit on the last 2 training months | `CalibratedClassifierCV` CV assumes exchangeable data |
+| 6 | Leakage test perturbs t+1, t+2 | Also perturbs unpublished recent past, injects late vintages, adds positive controls and batch/live parity | A test that can't fail proves nothing |
+| 7 | UTC hour only | Adds Europe/London clock-hour encoding | Demand follows clock time across DST |
+| 8 | SHAP plots (implied `shap` dependency) | LightGBM `pred_contrib` | Same values, one less dependency |
+| 9 | Dependency list | Adds `matplotlib`, `numpy`; `ruff` for dev | Plots and linting |
+| 10 | Endpoint params stated as `from`/`to` | Probe-first M1 with documented fallbacks | Elexon endpoints differ in parameter names |
