@@ -1,0 +1,304 @@
+{
+ "data": [
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-29T21:00:00Z",
+   "generation": 19531
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-29T22:00:00Z",
+   "generation": 19593
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-29T23:00:00Z",
+   "generation": 19546
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T00:00:00Z",
+   "generation": 19658
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T01:00:00Z",
+   "generation": 19603
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T02:00:00Z",
+   "generation": 19465
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T03:00:00Z",
+   "generation": 19214
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T04:00:00Z",
+   "generation": 18949
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T05:00:00Z",
+   "generation": 18840
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T06:00:00Z",
+   "generation": 18343
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T07:00:00Z",
+   "generation": 18314
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T08:00:00Z",
+   "generation": 18032
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T09:00:00Z",
+   "generation": 17612
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T10:00:00Z",
+   "generation": 16750
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T11:00:00Z",
+   "generation": 15826
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T12:00:00Z",
+   "generation": 14393
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T13:00:00Z",
+   "generation": 12691
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T14:00:00Z",
+   "generation": 11171
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T15:00:00Z",
+   "generation": 10193
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T16:00:00Z",
+   "generation": 9797
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T17:00:00Z",
+   "generation": 8552
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T18:00:00Z",
+   "generation": 7603
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T19:00:00Z",
+   "generation": 6382
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T20:00:00Z",
+   "generation": 5104
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T21:00:00Z",
+   "generation": 4730
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T22:00:00Z",
+   "generation": 4363
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-30T23:00:00Z",
+   "generation": 4205
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T00:00:00Z",
+   "generation": 4210
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T01:00:00Z",
+   "generation": 4225
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T02:00:00Z",
+   "generation": 4533
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T03:00:00Z",
+   "generation": 4825
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T04:00:00Z",
+   "generation": 4686
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T05:00:00Z",
+   "generation": 4815
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T06:00:00Z",
+   "generation": 4858
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T07:00:00Z",
+   "generation": 4433
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T08:00:00Z",
+   "generation": 3988
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T09:00:00Z",
+   "generation": 3498
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T10:00:00Z",
+   "generation": 3403
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T11:00:00Z",
+   "generation": 3355
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T12:00:00Z",
+   "generation": 3363
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T13:00:00Z",
+   "generation": 3244
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T14:00:00Z",
+   "generation": 3076
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T15:00:00Z",
+   "generation": 2946
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T16:00:00Z",
+   "generation": 2902
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T17:00:00Z",
+   "generation": 2891
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T18:00:00Z",
+   "generation": 3108
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T19:00:00Z",
+   "generation": 3590
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T20:00:00Z",
+   "generation": 4088
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T21:00:00Z",
+   "generation": 4475
+  },
+  {
+   "dataset": "WINDFOR",
+   "publishTime": "2025-03-30T23:30:00Z",
+   "startTime": "2025-03-31T22:00:00Z",
+   "generation": 4891
+  }
+ ]
+}

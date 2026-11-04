@@ -1,0 +1,484 @@
+{
+ "data": [
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T23:30:00Z",
+   "settlementDate": "2025-04-01",
+   "settlementPeriod": 2,
+   "quantity": 23408.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T23:00:00Z",
+   "settlementDate": "2025-04-01",
+   "settlementPeriod": 1,
+   "quantity": 23604.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T22:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 48,
+   "quantity": 24136.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T22:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 47,
+   "quantity": 24802.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T21:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 46,
+   "quantity": 26564.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T21:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 45,
+   "quantity": 28698.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T20:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 44,
+   "quantity": 30663.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T20:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 43,
+   "quantity": 32121.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T19:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 42,
+   "quantity": 33282.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T19:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 41,
+   "quantity": 34167.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T18:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 40,
+   "quantity": 34435.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T18:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 39,
+   "quantity": 34029.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T17:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 38,
+   "quantity": 34057.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T17:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 37,
+   "quantity": 34073.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T16:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 36,
+   "quantity": 34081.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T16:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 35,
+   "quantity": 33829.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T15:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 34,
+   "quantity": 33367.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T15:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 33,
+   "quantity": 32899.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T14:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 32,
+   "quantity": 32569.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T14:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 31,
+   "quantity": 32247.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T13:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 30,
+   "quantity": 32645.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T13:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 29,
+   "quantity": 33829.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T12:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 28,
+   "quantity": 34771.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T12:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 27,
+   "quantity": 35340.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T11:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 26,
+   "quantity": 35560.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T11:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 25,
+   "quantity": 35606.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T10:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 24,
+   "quantity": 35561.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T10:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 23,
+   "quantity": 35279.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T09:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 22,
+   "quantity": 35363.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T09:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 21,
+   "quantity": 35463.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T08:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 20,
+   "quantity": 35779.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T08:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 19,
+   "quantity": 36238.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T07:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 18,
+   "quantity": 35926.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T07:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 17,
+   "quantity": 35648.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T06:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 16,
+   "quantity": 34399.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T06:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 15,
+   "quantity": 32138.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T05:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 14,
+   "quantity": 29339.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T05:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 13,
+   "quantity": 26525.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T04:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 12,
+   "quantity": 24490.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T04:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 11,
+   "quantity": 23075.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T03:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 10,
+   "quantity": 22367.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T03:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 9,
+   "quantity": 22202.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T02:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 8,
+   "quantity": 22284.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T02:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 7,
+   "quantity": 22446.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T01:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 6,
+   "quantity": 22730.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T01:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 5,
+   "quantity": 22988.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T00:30:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 4,
+   "quantity": 23270.0
+  },
+  {
+   "dataset": "DATL",
+   "documentId": "NGET-EMFIP-DATL-16254646",
+   "documentRevisionNumber": 1,
+   "publishTime": "2025-03-30T12:00:06Z",
+   "startTime": "2025-03-31T00:00:00Z",
+   "settlementDate": "2025-03-31",
+   "settlementPeriod": 3,
+   "quantity": 22995.0
+  }
+ ]
+}
