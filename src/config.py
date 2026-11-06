@@ -218,7 +218,7 @@ class Config:
     period_min: int = 30
     decision_lead_min: int = 60
     price_lag_min: int = 120
-    fuelhh_lag_min: int = 90
+    fuelhh_lag_min: int = 120  # SPEC rule gives 90; publishTime is nominal, so one period of margin
     # Measured real publication delay after period end (DATA_NOTES.md), rounded up.
     price_publish_delay_min: int = 20
     fuelhh_publish_delay_min: int = 5
