@@ -1,0 +1,127 @@
+"""Keyless Elexon Insights client and resumable per-day Parquet cache (SPEC §3).
+CLI: ``python -m src.ingest --start YYYY-MM-DD --end YYYY-MM-DD [--datasets ...] [--force]``.
+"""
+
+from __future__ import annotations
+
+import argparse
+import email.utils
+import logging
+import os
+import random
+import sys
+import time
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import duckdb
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import requests
+
+from src.config import CFG, Config
+
+log = logging.getLogger(__name__)
+
+
+class ElexonError(RuntimeError):
+    """A request failed permanently (non-retryable 4xx, or retries exhausted)."""
+
+
+# ---------------------------------------------------------------------------------------------
+# HTTP client
+# ---------------------------------------------------------------------------------------------
+
+
+def _retry_after_seconds(value: str | None) -> float | None:
+    """Parse a ``Retry-After`` header (delta-seconds or HTTP-date) into seconds, or None."""
+    if not value:
+        return None
+    value = value.strip()
+    try:
+        return max(0.0, float(value))
+    except ValueError:
+        pass
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    if when.tzinfo is None:
+        return None
+    return max(0.0, (when - datetime.now(when.tzinfo)).total_seconds())
+
+
+class ElexonClient:
+    """Paced, retrying JSON client for the Elexon Insights API.
+
+    Retries 429, 5xx and connection errors with capped exponential backoff, honouring Retry-After;
+    other 4xx responses raise ElexonError at once.
+    """
+
+    def __init__(
+        self,
+        cfg: Config = CFG,
+        session: requests.Session | None = None,
+        sleep: Callable[[float], None] = time.sleep,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        """Create the client; sleep and clock are injectable for tests."""
+        self.cfg = cfg
+        self.session = session or requests.Session()
+        self.session.headers.update({"User-Agent": cfg.user_agent})
+        self._sleep = sleep
+        self._clock = clock
+        self._rng = random.Random(cfg.seed)
+        self._last_call: float | None = None
+        self.n_requests = 0
+
+    def _backoff(self, attempt: int) -> float:
+        """Return the capped exponential backoff with jitter for an attempt (s)."""
+        raw = self.cfg.backoff_base_s * self.cfg.backoff_factor ** (attempt - 1)
+        return min(self.cfg.backoff_cap_s, raw + self._rng.uniform(0, self.cfg.backoff_jitter_s))
+
+    def _pace(self) -> None:
+        """Sleep so consecutive requests are at least request_delay_s apart."""
+        if self._last_call is not None:
+            wait = self.cfg.request_delay_s - (self._clock() - self._last_call)
+            if wait > 0:
+                self._sleep(wait)
+        self._last_call = self._clock()
+
+    def get_json(self, path: str, params: dict[str, str] | None = None) -> Any:
+        """GET ``api_base + path`` with ``format=json`` and return the decoded body."""
+        url = self.cfg.api_base + path
+        params = {**(params or {}), "format": "json"}
+        last_err = ""
+        for attempt in range(1, self.cfg.max_attempts + 1):
+            self._pace()
+            self.n_requests += 1
+            try:
+                resp = self.session.get(url, params=params, timeout=self.cfg.http_timeout_s)
+            except (requests.ConnectionError, requests.Timeout) as exc:
+                last_err = f"{type(exc).__name__}: {exc}"
+                wait = self._backoff(attempt)
+            else:
+                code = resp.status_code
+                if code == 200:
+                    return resp.json()
+                if code == 429 or code >= 500:
+                    last_err = f"HTTP {code}"
+                    ra = _retry_after_seconds(resp.headers.get("Retry-After"))
+                    wait = ra if ra is not None else self._backoff(attempt)
+                else:
+                    raise ElexonError(f"HTTP {code} for {url} {params}: {resp.text[:300]}")
+            if attempt < self.cfg.max_attempts:
+                log.warning(
+                    "attempt %d/%d failed (%s); sleeping %.1fs",
+                    attempt,
+                    self.cfg.max_attempts,
+                    last_err,
+                    wait,
+                )
+                self._sleep(wait)
+        raise ElexonError(f"gave up after {self.cfg.max_attempts} attempts: {last_err} ({url})")
