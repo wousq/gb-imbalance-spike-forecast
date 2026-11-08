@@ -125,3 +125,75 @@ class ElexonClient:
                 )
                 self._sleep(wait)
         raise ElexonError(f"gave up after {self.cfg.max_attempts} attempts: {last_err} ({url})")
+
+
+# ---------------------------------------------------------------------------------------------
+# Schemas and normalisation
+# ---------------------------------------------------------------------------------------------
+
+
+def arrow_schema(dataset: str, cfg: Config = CFG) -> pa.Schema:
+    """Explicit Arrow schema of a raw partition (so empty days are schema-correct)."""
+    fields = []
+    for col in cfg.keep_columns[dataset]:
+        if col in cfg.time_columns[dataset]:
+            typ = pa.timestamp("ns", tz="UTC")
+        elif col in cfg.float_columns[dataset]:
+            typ = pa.float64()
+        elif col in cfg.int_columns:
+            typ = pa.int64()
+        else:
+            typ = pa.string()
+        fields.append(pa.field(col, typ))
+    fields.append(pa.field("_ingested_at", pa.timestamp("ns", tz="UTC")))
+    return pa.schema(fields)
+
+
+def empty_frame(dataset: str, cfg: Config = CFG) -> pd.DataFrame:
+    """Empty DataFrame with the raw schema of ``dataset``."""
+    return arrow_schema(dataset, cfg).empty_table().to_pandas()
+
+
+def normalise(
+    dataset: str, records: list[dict], cfg: Config = CFG, ingested_at: pd.Timestamp | None = None
+) -> pd.DataFrame:
+    """Turn API records into the raw schema: UTC ns datetimes, float64 values, ``_ingested_at``."""
+    if not records:
+        return empty_frame(dataset, cfg)
+    df = pd.DataFrame.from_records(records)
+    out = pd.DataFrame(index=df.index)
+    for col in cfg.keep_columns[dataset]:
+        s = df[col] if col in df else pd.Series([None] * len(df), index=df.index)
+        if col in cfg.time_columns[dataset]:
+            s = pd.to_datetime(s, utc=True).astype("datetime64[ns, UTC]")
+        elif col in cfg.float_columns[dataset]:
+            s = pd.to_numeric(s, errors="coerce").astype("float64")
+        elif col in cfg.int_columns:
+            s = pd.to_numeric(s, errors="raise").astype("int64")
+        else:
+            s = s.astype("string")
+        out[col] = s
+    ts = ingested_at if ingested_at is not None else pd.Timestamp.now(tz="UTC")
+    out["_ingested_at"] = pd.Series(ts, index=out.index).astype("datetime64[ns, UTC]")
+    return out.reset_index(drop=True)
+
+
+def day_params(dataset: str, day: date, cfg: Config = CFG) -> tuple[str, dict[str, str]]:
+    """URL path and query parameters that fetch one partition-day of ``dataset``."""
+    ep = cfg.endpoints[dataset]
+    ds = day.isoformat()
+    path = ep["path"].format(date=ds)
+    if ep["mode"] == "settlement":
+        return path, {"settlementDateFrom": ds, "settlementDateTo": ds}
+    if ep["mode"] == "publish":
+        # publishDateTimeTo is inclusive: stop at 23:59 so 00:00Z vintages belong to one day.
+        return path, {"publishDateTimeFrom": f"{ds}T00:00Z", "publishDateTimeTo": f"{ds}T23:59Z"}
+    return path, {}
+
+
+def fetch_day(client: ElexonClient, dataset: str, day: date) -> pd.DataFrame:
+    """Fetch and normalise one partition-day of ``dataset``."""
+    path, params = day_params(dataset, day, client.cfg)
+    body = client.get_json(path, params)
+    records = body.get("data", []) if isinstance(body, dict) else list(body)
+    return normalise(dataset, records, client.cfg)
