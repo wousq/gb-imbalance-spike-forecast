@@ -197,3 +197,110 @@ def fetch_day(client: ElexonClient, dataset: str, day: date) -> pd.DataFrame:
     body = client.get_json(path, params)
     records = body.get("data", []) if isinstance(body, dict) else list(body)
     return normalise(dataset, records, client.cfg)
+
+
+# ---------------------------------------------------------------------------------------------
+# Partition cache
+# ---------------------------------------------------------------------------------------------
+
+
+def partition_path(dataset: str, day: date, cfg: Config = CFG, raw_dir: Path | None = None) -> Path:
+    """Path of the partition file for ``dataset`` on ``day``."""
+    return (raw_dir or cfg.raw_dir) / dataset / f"date={day.isoformat()}.parquet"
+
+
+def write_partition(df: pd.DataFrame, path: Path, dataset: str, cfg: Config = CFG) -> None:
+    """Write atomically: ``*.tmp`` then ``os.replace``. Empty frames still carry the schema."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    table = pa.Table.from_pandas(df, schema=arrow_schema(dataset, cfg), preserve_index=False)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    pq.write_table(table, tmp)
+    os.replace(tmp, path)
+
+
+@dataclass
+class Summary:
+    """Per-dataset counts for the end-of-run summary."""
+
+    fetched: int = 0
+    skipped: int = 0
+    empty: int = 0
+    failed: int = 0
+    failed_days: list[str] = field(default_factory=list)
+
+
+def _days(start: date, end: date) -> list[date]:
+    """List every calendar day in [start, end]."""
+    return [start + timedelta(days=i) for i in range((end - start).days + 1)]
+
+
+def ingest_dataset(
+    client: ElexonClient,
+    dataset: str,
+    start: date,
+    end: date,
+    force: bool = False,
+    raw_dir: Path | None = None,
+    today: date | None = None,
+) -> Summary:
+    """Fetch every partition-day of ``dataset`` in ``[start, end]`` that isn't cached yet.
+
+    Days after ``today`` (UTC) are not requested. Today and yesterday are always re-fetched.
+    One failing day is logged and counted; the run continues.
+    """
+    cfg = client.cfg
+    today = today or pd.Timestamp.now(tz="UTC").date()
+    stale_from = today - timedelta(days=cfg.stale_days - 1)
+    summ = Summary()
+    days = [d for d in _days(start, end) if d <= today]
+    t0 = time.monotonic()
+    for i, day in enumerate(days, 1):
+        path = partition_path(dataset, day, cfg, raw_dir)
+        if path.exists() and not force and day < stale_from:
+            summ.skipped += 1
+        else:
+            try:
+                df = fetch_day(client, dataset, day)
+                write_partition(df, path, dataset, cfg)
+                summ.fetched += 1
+                if df.empty:
+                    summ.empty += 1
+            except Exception as exc:  # one bad day must not kill a 40-min run
+                summ.failed += 1
+                summ.failed_days.append(day.isoformat())
+                log.error("%s %s failed: %s", dataset, day, exc)
+        if i % 50 == 0 or i == len(days):
+            log.info(
+                "%-8s %4d/%d days  fetched=%d skipped=%d empty=%d failed=%d  (%.0fs)",
+                dataset,
+                i,
+                len(days),
+                summ.fetched,
+                summ.skipped,
+                summ.empty,
+                summ.failed,
+                time.monotonic() - t0,
+            )
+    return summ
+
+
+def ingest_range(
+    start: date,
+    end: date,
+    datasets: Iterable[str] | None = None,
+    force: bool = False,
+    cfg: Config = CFG,
+    client: ElexonClient | None = None,
+    raw_dir: Path | None = None,
+) -> dict[str, Summary]:
+    """Ingest all ``datasets`` for target days ``[start, end]``, plus the history lookback.
+
+    Every dataset is fetched from ``start - forecast_lookback_days`` so the first target day has
+    forecast vintages, lagged prices and FUELHH history available (DECISIONS.md).
+    """
+    client = client or ElexonClient(cfg)
+    first = start - timedelta(days=cfg.forecast_lookback_days)
+    return {
+        ds: ingest_dataset(client, ds, first, end, force=force, raw_dir=raw_dir)
+        for ds in (datasets or cfg.datasets)
+    }
