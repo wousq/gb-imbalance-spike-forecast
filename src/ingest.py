@@ -304,3 +304,79 @@ def ingest_range(
         ds: ingest_dataset(client, ds, first, end, force=force, raw_dir=raw_dir)
         for ds in (datasets or cfg.datasets)
     }
+
+
+# ---------------------------------------------------------------------------------------------
+# Reading
+# ---------------------------------------------------------------------------------------------
+
+
+def load_raw(
+    dataset: str, start: date | str, end: date | str, cfg: Config = CFG, raw_dir: Path | None = None
+) -> pd.DataFrame:
+    """Read partitions of ``dataset`` whose partition-day is in ``[start, end]`` (inclusive).
+
+    Uses DuckDB ``read_parquet`` over the matching files. Exact duplicate rows (ignoring
+    ``_ingested_at``) are dropped. Time columns are returned as ``datetime64[ns, UTC]``.
+    """
+    start, end = pd.Timestamp(start).date(), pd.Timestamp(end).date()
+    folder = (raw_dir or cfg.raw_dir) / dataset
+    files = sorted(
+        str(p)
+        for p in folder.glob("date=*.parquet")
+        if start <= date.fromisoformat(p.stem.removeprefix("date=")) <= end
+    )
+    if not files:
+        return empty_frame(dataset, cfg)
+    con = duckdb.connect()
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        df = con.execute("SELECT * FROM read_parquet(?, union_by_name = true)", [files]).df()
+    finally:
+        con.close()
+    for col in cfg.time_columns[dataset] + ("_ingested_at",):
+        df[col] = pd.to_datetime(df[col], utc=True).astype("datetime64[ns, UTC]")
+    keys = list(cfg.keep_columns[dataset])
+    df = df.drop_duplicates(subset=keys, keep="last").reset_index(drop=True)
+    return df
+
+
+# ---------------------------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    """CLI entry point. Returns 0 when nothing failed, else 1."""
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--start", default=CFG.data_start)
+    ap.add_argument("--end", default=CFG.data_end)
+    ap.add_argument("--datasets", default=",".join(CFG.datasets))
+    ap.add_argument("--force", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout
+    )
+    datasets = [d.strip() for d in args.datasets.split(",") if d.strip()]
+    unknown = set(datasets) - set(CFG.datasets)
+    if unknown:
+        ap.error(f"unknown datasets: {sorted(unknown)}")
+    client = ElexonClient(CFG)
+    res = ingest_range(
+        date.fromisoformat(args.start),
+        date.fromisoformat(args.end),
+        datasets,
+        force=args.force,
+        client=client,
+    )
+    print(f"\nsummary ({client.n_requests} HTTP requests)")
+    print(f"{'dataset':<8} {'fetched':>8} {'skipped':>8} {'empty':>6} {'failed':>7}")
+    for ds, s in res.items():
+        print(f"{ds:<8} {s.fetched:>8} {s.skipped:>8} {s.empty:>6} {s.failed:>7}")
+        if s.failed_days:
+            print(f"  failed days: {', '.join(s.failed_days[:20])}")
+    return 0 if all(s.failed == 0 for s in res.values()) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
