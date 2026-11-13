@@ -175,3 +175,57 @@ def upsample_vintages(fc: pd.DataFrame, value_col: str, cfg: Config = CFG) -> pd
         {"publishTime": back["publishTime"], "startTime": back["startTime"], value_col: val}
     )
     return out.sort_values(["publishTime", "startTime"], kind="mergesort").reset_index(drop=True)
+
+
+def asof_snapshot(
+    fc: pd.DataFrame,
+    requests_df: pd.DataFrame,
+    value_col: str,
+    max_age: pd.Timedelta | None = None,
+) -> pd.DataFrame:
+    """Pick, per request (x, d), the latest vintage with startTime == x and publishTime <= d.
+
+    DuckDB ASOF join (SPEC §4.4). Returns ``value`` and ``publish_time`` aligned with
+    ``requests_df``; both are NaN/NaT if nothing qualifies or the vintage is older than max_age.
+    """
+    req = pd.DataFrame(
+        {
+            "rid": np.arange(len(requests_df), dtype="int64"),
+            "x": pd.DatetimeIndex(requests_df["x"]).tz_convert("UTC").as_unit("us"),
+            "d": pd.DatetimeIndex(requests_df["d"]).tz_convert("UTC").as_unit("us"),
+        }
+    )
+    f = pd.DataFrame(
+        {
+            "startTime": pd.DatetimeIndex(fc["startTime"]).tz_convert("UTC").as_unit("us"),
+            "publishTime": pd.DatetimeIndex(fc["publishTime"]).tz_convert("UTC").as_unit("us"),
+            "value": fc[value_col].astype("float64").to_numpy(),
+        }
+    )
+    con = duckdb.connect()
+    try:
+        con.execute("SET TimeZone = 'UTC'")
+        con.register("requests", req)
+        con.register("fc", f)
+        res = con.execute(
+            """
+            SELECT r.rid, f.value, f.publishTime AS publish_time
+            FROM requests r
+            ASOF LEFT JOIN fc f
+              ON r.x = f.startTime AND r.d >= f.publishTime
+            ORDER BY r.rid
+            """
+        ).df()
+    finally:
+        con.close()
+    pub = pd.to_datetime(res["publish_time"], utc=True).astype(NS_UTC)
+    value = res["value"].astype("float64").to_numpy()
+    if max_age is not None:
+        d = pd.DatetimeIndex(requests_df["d"]).tz_convert("UTC").as_unit("ns")
+        too_old = (d - pd.DatetimeIndex(pub)) > max_age
+        too_old = np.asarray(too_old, dtype=bool)
+        value = np.where(too_old, np.nan, value)
+        pub = pub.mask(too_old)
+    return pd.DataFrame(
+        {"value": value, "publish_time": pub.to_numpy()}, index=requests_df.index
+    ).astype({"publish_time": NS_UTC})
