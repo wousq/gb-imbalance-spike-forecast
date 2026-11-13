@@ -73,3 +73,105 @@ def settlement_to_utc(settlement_date: str | date, period: int, cfg: Config = CF
 def periods_per_local_day(spine: pd.DatetimeIndex, cfg: Config = CFG) -> pd.Series:
     """Number of spine slots falling on each local settlement date."""
     return utc_to_settlement(spine, cfg).groupby("settlementDate").size()
+
+
+# ---------------------------------------------------------------------------------------------
+# Raw tables
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RawTables:
+    """In-memory raw tables in the ingest schema (all times UTC).
+
+    prices: startTime, systemSellPrice (GBP/MWh), netImbalanceVolume (MWh); windfor, datl, ndf:
+    publishTime, startTime and a value in MW; fuelhh adds fuelType. ndf is optional.
+    """
+
+    prices: pd.DataFrame
+    windfor: pd.DataFrame
+    fuelhh: pd.DataFrame
+    datl: pd.DataFrame
+    ndf: pd.DataFrame | None = None
+
+    def window(self, lo: pd.Timestamp, hi: pd.Timestamp) -> RawTables:
+        """Rows whose availability-relevant time lies in ``[lo, hi)``.
+
+        Prices and FUELHH are filtered on ``startTime``; forecasts on ``publishTime``.
+        """
+        lo, hi = _ts(lo), _ts(hi)
+
+        def cut(df: pd.DataFrame, col: str) -> pd.DataFrame:
+            """Keep rows with ``lo <= df[col] < hi``."""
+            return df[(df[col] >= lo) & (df[col] < hi)].reset_index(drop=True)
+
+        return RawTables(
+            prices=cut(self.prices, "startTime"),
+            windfor=cut(self.windfor, "publishTime"),
+            fuelhh=cut(self.fuelhh, "startTime"),
+            datl=cut(self.datl, "publishTime"),
+            ndf=None if self.ndf is None else cut(self.ndf, "publishTime"),
+        )
+
+
+# ---------------------------------------------------------------------------------------------
+# Forecast vintages
+# ---------------------------------------------------------------------------------------------
+
+
+def dedupe_vintages(fc: pd.DataFrame, value_col: str) -> pd.DataFrame:
+    """One row per (publishTime, startTime), chosen independently of input order.
+
+    Duplicates are resolved by a stable sort on (publishTime, startTime, value), keeping the
+    last, so ties are deterministic.
+    """
+    out = fc[["publishTime", "startTime", value_col]].sort_values(
+        ["publishTime", "startTime", value_col], kind="mergesort"
+    )
+    out = out.drop_duplicates(["publishTime", "startTime"], keep="last")
+    return out.reset_index(drop=True)
+
+
+def upsample_vintages(fc: pd.DataFrame, value_col: str, cfg: Config = CFG) -> pd.DataFrame:
+    """Convert hourly forecast vintages to half-hourly within each vintage only (SPEC §4.3).
+
+    Half-hours between two hourly points of one vintage are interpolated linearly; the half-hour
+    after the last point carries it. Half-hourly input is returned deduplicated and unchanged.
+    """
+    fc = dedupe_vintages(fc, value_col)
+    if fc.empty:
+        return fc
+    step = pd.Timedelta(minutes=cfg.period_min)
+    gaps = fc.groupby("publishTime")["startTime"].diff().dropna()
+    if len(gaps) and (gaps <= step).any():
+        return fc  # already half-hourly
+
+    bounds = fc.groupby("publishTime")["startTime"].agg(["min", "max"])
+    n = ((bounds["max"] - bounds["min"]) // step).astype("int64") + 2
+    reps = n.to_numpy()
+    pub = np.repeat(bounds.index.tz_convert(None).to_numpy(), reps)
+    first = np.repeat(bounds["min"].dt.tz_convert(None).to_numpy(), reps)
+    offs = np.concatenate([np.arange(k) for k in reps]) * step
+    grid = pd.DataFrame(
+        {
+            "publishTime": pd.DatetimeIndex(pub).tz_localize("UTC").as_unit("ns"),
+            "startTime": pd.DatetimeIndex(first + offs).tz_localize("UTC").as_unit("ns"),
+        }
+    ).sort_values("startTime", kind="mergesort")
+    pts = fc.rename(columns={"startTime": "h", value_col: "v"})
+    pts["startTime"] = pts["h"]
+    pts = pts.sort_values("startTime", kind="mergesort")
+    back = pd.merge_asof(grid, pts, on="startTime", by="publishTime", direction="backward")
+    fwd = pd.merge_asof(grid, pts, on="startTime", by="publishTime", direction="forward")
+    h0, v0 = back["h"], back["v"].to_numpy()
+    h1, v1 = fwd["h"], fwd["v"].to_numpy()
+    span = (h1 - h0).dt.total_seconds().to_numpy()
+    pos = (back["startTime"] - h0).dt.total_seconds().to_numpy()
+    with np.errstate(invalid="ignore", divide="ignore"):
+        interp = v0 + (v1 - v0) * (pos / span)
+    # interior: interpolate; on an hourly point or past the last one: carry the backward value
+    val = np.where(span > 0, interp, v0)
+    out = pd.DataFrame(
+        {"publishTime": back["publishTime"], "startTime": back["startTime"], value_col: val}
+    )
+    return out.sort_values(["publishTime", "startTime"], kind="mergesort").reset_index(drop=True)
