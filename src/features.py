@@ -126,3 +126,166 @@ def _ndf_national(raw: RawTables, cfg: Config) -> pd.DataFrame:
     if "boundary" in nd:
         nd = nd[nd["boundary"].astype(str) == cfg.ndf_boundary]
     return nd[cols]
+
+
+def build_features(raw: RawTables, start: object, end: object, cfg: Config = CFG) -> pd.DataFrame:
+    """Build the causal feature table for target slots [start, end) (SPEC §6, §12). Pure: no I/O.
+
+    Indexed by UTC t; every feature uses only data available at d = t - 60 min. Also returns price_t
+    (GBP/MWh), niv_t (MWh), tau_trailing_t and the *__publish_time audit columns.
+    """
+    start, end = _ts(start), _ts(end)
+    lead = pd.Timedelta(minutes=cfg.decision_lead_min)
+    hist = pd.Timedelta(days=cfg.feature_history_days)
+    max_age = pd.Timedelta(hours=cfg.forecast_max_age_h)
+    spine = spine_between(start - hist, end, cfg)  # internal spine incl. history
+    out_idx = spine_between(start, end, cfg)
+    d_all = spine - lead
+    raw = raw.window(start - hist - max_age, end)
+
+    # ---- prices / NIV: structural lag kP ------------------------------------------------------
+    P = _series_on_spine(raw.prices, "systemSellPrice", spine, "createdDateTime")  # noqa: N806
+    NIV = _series_on_spine(raw.prices, "netImbalanceVolume", spine, "createdDateTime")  # noqa: N806
+    kP, kF = cfg.kP, cfg.kF  # noqa: N806
+    w, mp = cfg.price_window_periods, cfg.price_window_min_periods
+    feats = pd.DataFrame(index=spine)
+    feats["price_last"] = P.shift(kP)
+    feats["price_prev"] = P.shift(kP + 1)
+    feats["niv_last"] = NIV.shift(kP)
+    p_arr = P.to_numpy()
+    feats["price_std_24h"] = pd.Series(_window_stat(p_arr, w, mp, "std"), spine).shift(kP)
+    feats["price_max_24h"] = pd.Series(_window_stat(p_arr, w, mp, "max"), spine).shift(kP)
+    feats["price_t"] = P
+    feats["niv_t"] = NIV
+    # SPEC §12.1: trailing 28-day 95th percentile ending at t - PRICE_LAG (shift after rolling).
+    # pandas' rolling quantile is an exact order statistic of the window's values, so it depends
+    # only on the window contents (batch/single parity holds).
+    tau_tr = (
+        P.rolling(cfg.trailing_window_periods, min_periods=cfg.trailing_min_periods)
+        .quantile(cfg.spike_quantile, interpolation="linear")
+        .shift(kP)
+    )
+    feats["tau_trailing_t"] = tau_tr
+    feats["price_p95_28d"] = tau_tr
+
+    # ---- FUELHH: lag kF plus publishTime <= d mask ---------------------------------------------
+    gen, pub = _fuel_wide(raw.fuelhh, spine)
+    g0, p0 = _shift_mask(gen, pub, kF, d_all)
+    is_int = np.array([c.startswith("INT") for c in g0.columns], dtype=bool)
+    denom = g0.loc[:, ~is_int].sum(axis=1, min_count=1)
+    ccgt = g0["CCGT"] if "CCGT" in g0 else pd.Series(np.nan, index=spine)
+    feats["ccgt_share"] = (ccgt / denom).where(denom > 0)
+    feats["interconnector_mw"] = g0.loc[:, is_int].sum(axis=1, min_count=1)
+    feats["fuelhh__publish_time"] = p0.max(axis=1)
+
+    # ---- lagged wind forecast error -----------------------------------------------------------
+    wf = upsample_vintages(raw.windfor, "generation", cfg)
+    dl = upsample_vintages(raw.datl, "quantity", cfg)
+    nd = _ndf_national(raw, cfg)  # SPEC 12.4: national boundary, half-hourly (no-op upsample)
+    nd = upsample_vintages(nd, "demand", cfg)
+    # pre_fc(s): WINDFOR for s from the vintage available at s - 60 min (s's own decision time)
+    pre = asof_snapshot(wf, pd.DataFrame({"x": spine, "d": d_all}), "generation", max_age)
+    err = (
+        pd.DataFrame({"WIND": gen["WIND"].to_numpy() - pre["value"].to_numpy()}, index=spine)
+        if "WIND" in gen
+        else pd.DataFrame({"WIND": np.nan}, index=spine)
+    )
+    wind_pub = pub[["WIND"]] if "WIND" in pub else pd.DataFrame({"WIND": pd.NaT}, index=spine)
+    lags = []
+    for j in range(cfg.err_window_periods):
+        e, _ = _shift_mask(err, wind_pub, kF + j, d_all)
+        lags.append(e["WIND"].to_numpy())
+    E = np.column_stack(lags)  # noqa: N806 - column j is err(t - FUELHH_LAG - 30j)
+    cnt = (~np.isnan(E)).sum(axis=1)
+    with np.errstate(invalid="ignore", divide="ignore"):
+        mean = np.nansum(E, axis=1) / cnt
+    feats["wind_err_lag1"] = E[:, 0]
+    feats["wind_err_lag2"] = E[:, 1]
+    feats["wind_err_mean_3h"] = np.where(cnt >= cfg.err_window_min_periods, mean, np.nan)
+
+    # ---- forecast snapshots at d (target and ramp references use the same d) ------------------
+    out = feats.loc[out_idx].copy()
+    d_out = out_idx - lead
+    offsets = {
+        "": pd.Timedelta(0),
+        "_m60": pd.Timedelta(minutes=cfg.ramp_short_min),
+        "_m180": pd.Timedelta(minutes=cfg.ramp_long_min),
+    }
+    req = pd.DataFrame(
+        {
+            "x": pd.DatetimeIndex(
+                np.concatenate([(out_idx - o).asi8 for o in offsets.values()])
+            ).tz_localize("UTC"),
+            "d": pd.DatetimeIndex(np.concatenate([d_out.asi8] * len(offsets))).tz_localize("UTC"),
+        }
+    )
+    n = len(out_idx)
+    snap: dict[str, pd.Series] = {}
+    sources = (("wind", wf, "generation"), ("demand", dl, "quantity"), ("ndf", nd, "demand"))
+    for name, fc, col in sources:
+        res = asof_snapshot(fc, req, col, max_age)
+        for j, suffix in enumerate(offsets):
+            part = res.iloc[j * n : (j + 1) * n]
+            snap[name + suffix] = pd.Series(part["value"].to_numpy(), index=out_idx)
+            snap[name + suffix + "__pub"] = pd.Series(
+                pd.DatetimeIndex(part["publish_time"]), index=out_idx
+            )
+    wind, demand = snap["wind"], snap["demand"]
+    d_ser = pd.Series(d_out, index=out_idx)
+    minute = pd.Timedelta(minutes=1)
+    out["wind_fc_mw"] = wind
+    out["demand_fc_mw"] = demand
+    out["wind_penetration"] = (wind / demand).where(demand > 0)
+    out["residual_load_mw"] = demand - wind
+    out["wind_fc_age_min"] = (d_ser - snap["wind__pub"]) / minute
+    out["demand_fc_age_min"] = (d_ser - snap["demand__pub"]) / minute
+    out["demand_ramp_1h"] = demand - snap["demand_m60"]
+    out["demand_ramp_3h"] = demand - snap["demand_m180"]
+    out["wind_ramp_1h"] = wind - snap["wind_m60"]
+    out["wind_ramp_3h"] = wind - snap["wind_m180"]
+    ndf = snap["ndf"]
+    out["ndf_mw"] = ndf
+    out["ndf_age_min"] = (d_ser - snap["ndf__pub"]) / minute
+    out["ndf_ramp_1h"] = ndf - snap["ndf_m60"]
+    out["ndf_ramp_3h"] = ndf - snap["ndf_m180"]
+    out["residual_load_ndf_mw"] = ndf - wind
+    out["wind_penetration_ndf"] = (wind / ndf).where(ndf > 0)
+    for name, stem in (("wind", "wind_fc_mw"), ("demand", "demand_fc_mw"), ("ndf", "ndf_mw")):
+        for suffix in offsets:
+            out[f"{stem}{suffix}__publish_time"] = snap[f"{name}{suffix}__pub"]
+
+    # ---- calendar: deterministic functions of t ------------------------------------------------
+    t = out_idx
+    local = t.tz_convert(cfg.local_tz)
+    tau = 2 * np.pi
+    frac = np.asarray((t.hour + t.minute / 60) / 24, dtype="float64")
+    lfrac = np.asarray((local.hour + local.minute / 60) / 24, dtype="float64")
+    dow = np.asarray(t.day_of_week, dtype="float64")
+    mon = np.asarray(t.month - 1, dtype="float64")
+    out["hour_sin"], out["hour_cos"] = np.sin(tau * frac), np.cos(tau * frac)
+    out["local_hour_sin"], out["local_hour_cos"] = np.sin(tau * lfrac), np.cos(tau * lfrac)
+    out["dow_sin"], out["dow_cos"] = np.sin(tau * dow / 7), np.cos(tau * dow / 7)
+    out["is_weekend"] = np.asarray(local.day_of_week >= 5, dtype="float64")
+    out["month_sin"], out["month_cos"] = np.sin(tau * mon / 12), np.cos(tau * mon / 12)
+    out["halfhour_utc_idx"] = np.asarray(t.hour * 2 + t.minute // 30, dtype="int64")
+
+    audit = sorted(c for c in out.columns if c.endswith("__publish_time"))
+    for c in audit:
+        out[c] = pd.to_datetime(out[c], utc=True).astype(NS_UTC)
+    extra = ["halfhour_utc_idx", "price_t", "niv_t", "tau_trailing_t"]
+    out = out[list(cfg.feature_columns) + extra + audit]
+    out = out.astype({c: "float64" for c in cfg.feature_columns})
+    out.index.name = "t"
+    return out
+
+
+def features_single(t: object, raw: RawTables, cfg: Config = CFG) -> pd.DataFrame:
+    """Feature row for one target ``t`` from raw tables cut to a 3-day lookback window.
+
+    Calls :func:`build_features` on ``[t, t + 30 min)``, so batch and single-row share one code
+    path.
+    """
+    t = _ts(t)
+    step = pd.Timedelta(minutes=cfg.period_min)
+    lo = t - pd.Timedelta(days=cfg.single_lookback_days)
+    return build_features(raw.window(lo, t + step), t, t + step, cfg)
