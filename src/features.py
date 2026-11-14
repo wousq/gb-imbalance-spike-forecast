@@ -289,3 +289,114 @@ def features_single(t: object, raw: RawTables, cfg: Config = CFG) -> pd.DataFram
     step = pd.Timedelta(minutes=cfg.period_min)
     lo = t - pd.Timedelta(days=cfg.single_lookback_days)
     return build_features(raw.window(lo, t + step), t, t + step, cfg)
+
+
+# ---------------------------------------------------------------------------------------------
+# I/O wrappers and CLI (build_features above never touches disk)
+# ---------------------------------------------------------------------------------------------
+
+
+def load_raw_tables(start: object, end: object, cfg: Config = CFG) -> RawTables:
+    """Read every raw partition needed to build features for target slots ``[start, end)``."""
+    from src.ingest import load_raw
+
+    lo = (
+        _ts(start)
+        - pd.Timedelta(days=cfg.feature_history_days)
+        - pd.Timedelta(hours=cfg.forecast_max_age_h)
+        - pd.Timedelta(days=1)
+    ).date()
+    hi = _ts(end).date()
+    tables = {ds: load_raw(ds, lo, hi, cfg) for ds in cfg.datasets}
+    return RawTables(**tables)
+
+
+def _pct(s: pd.Series) -> dict[str, float | None]:
+    """Return p50/p95/max of the non-null values."""
+    s = s.dropna()
+    if s.empty:
+        return {"p50": None, "p95": None, "max": None}
+    return {
+        k: float(v)
+        for k, v in zip(("p50", "p95", "max"), np.percentile(s, [50, 95, 100]), strict=True)
+    }
+
+
+def dq_report(feats: pd.DataFrame, raw: RawTables, cfg: Config = CFG) -> dict:
+    """Data-quality summary written to ``dq_report.json`` (SPEC §6.6)."""
+    spine = feats.index
+    fh = raw.fuelhh
+    fh = fh[(fh["startTime"] >= spine[0]) & (fh["startTime"] <= spine[-1])]
+    delay = fh["publishTime"] - fh["startTime"] - pd.Timedelta(minutes=cfg.period_min)
+    delay_min = delay / pd.Timedelta(minutes=1)
+    expected = periods_per_local_day(spine, cfg)
+    # only whole local days inside the spine
+    expected = expected.iloc[1:-1] if len(expected) > 2 else expected.iloc[0:0]
+    pr = raw.prices
+    got = pr[pr["startTime"].isin(spine)].groupby("settlementDate")["startTime"].nunique()
+    bad = {
+        d: {"expected": int(n), "got": int(got.get(d, 0))}
+        for d, n in expected.items()
+        if int(got.get(d, 0)) != int(n)
+    }
+    odd = {d: int(n) for d, n in got.items() if d in expected.index and int(n) not in (46, 48, 50)}
+    return {
+        "spine_start": str(spine[0]),
+        "spine_end": str(spine[-1]),
+        "spine_length": int(len(spine)),
+        "rows_without_price": int(feats["price_t"].isna().sum()),
+        "price_coverage": float(feats["price_t"].notna().mean()),
+        "null_rate": {c: float(feats[c].isna().mean()) for c in feats.columns},
+        "forecast_age_min": {
+            "wind": _pct(feats["wind_fc_age_min"]),
+            "demand": _pct(feats["demand_fc_age_min"]),
+            "ndf": _pct(feats["ndf_age_min"]),
+        },
+        "fuelhh_publish_delay_min": {
+            **_pct(delay_min),
+            "min": float(delay_min.min()) if len(delay_min) else None,
+            "n_rows": int(len(delay_min)),
+        },
+        "price_days_with_unexpected_period_count": bad,
+        "price_days_not_46_48_50": odd,
+    }
+
+
+def _atomic_write_bytes(path, data: bytes) -> None:  # noqa: ANN001
+    """Write bytes via a temporary file and os.replace."""
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Build ``features_spine.parquet`` and ``dq_report.json`` for inclusive UTC days."""
+    ap = argparse.ArgumentParser(description="Build the causal feature table.")
+    ap.add_argument("--start", default=CFG.data_start)
+    ap.add_argument("--end", default=CFG.data_end)
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout
+    )
+    start = _ts(args.start).normalize()
+    end = _ts(args.end).normalize() + pd.Timedelta(days=1)
+    raw = load_raw_tables(start, end)
+    log.info("raw rows: %s", {k: len(getattr(raw, k)) for k in CFG.datasets})
+    feats = build_features(raw, start, end)
+    CFG.processed_dir.mkdir(parents=True, exist_ok=True)
+    out = CFG.processed_dir / CFG.features_file
+    tmp = out.with_suffix(".parquet.tmp")
+    feats.reset_index().to_parquet(tmp, index=False)
+    os.replace(tmp, out)
+    rep = dq_report(feats, raw)
+    _atomic_write_bytes(CFG.processed_dir / CFG.dq_file, json.dumps(rep, indent=2).encode())
+    core = [c for c in CFG.feature_columns]
+    print(f"features: {len(feats)} rows x {len(feats.columns)} cols -> {out}")
+    print(f"price coverage {rep['price_coverage']:.4f}; worst null rates:")
+    for c, r in sorted(((c, rep["null_rate"][c]) for c in core), key=lambda x: -x[1])[:8]:
+        print(f"  {c:<22} {r:.4f}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
