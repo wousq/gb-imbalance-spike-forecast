@@ -77,3 +77,43 @@ no key, `format=json`. Every endpoint returns `{"data": [...]}` (prices also car
 - **Vintages:** one per day at ~12:00:06Z, covering the next **UTC** day 00:00Z–23:30Z (48 rows, also on
   clock-change days because the delivery day is in UTC). At decision time the usable vintage is 12–36 h old.
 - **Revisions:** `documentRevisionNumber` was 1 for every vintage checked (2025-06-01 → 06-06).
+
+## Short real backfill check (2025-03-28 → 2025-04-02, M4)
+
+- 288 spine rows, price coverage 100%, every core feature 0% null.
+- Forecast age at `d`: WINDFOR p50 90 min, p95 210 min, max 270 min; DATL p50 22.7 h, p95 33.5 h, max 34.5 h.
+- FUELHH publish delay (nominal): exactly 0 min on all 5,760 rows. Price period counts as expected (46 on 2025-03-30).
+
+## Full backfill and data quality (M5, 2024-01-01 → 2026-10-31)
+
+Backfill: 4,116 HTTP requests (≈ 12 min at the 0.15 s pacing), 0 failed in round 1. Features build in ~5 s.
+
+| check | result | target |
+|---|---|---|
+| spine length | 49,680 (1,035 days × 48) | ≈ 49,600 |
+| price coverage | 100% (0 spine rows without a price) | > 99% |
+| price days with an unexpected period count | none (46/50 on every clock-change day) | — |
+| WINDFOR age at `d` | p50 90 min, p95 930 min (15.5 h), max 21 h | p95 < 24 h |
+| DATL age at `d` | p50 22.5 h, p95 33.5 h, max 37.5 h | p95 < 48 h |
+
+**DATL outages (the main gap).** 120 of 1,038 publish days return no DATL rows:
+2026-01-01 → 2026-03-13 (72 days), 2026-04-30 → 2026-05-19 (20 days), and 28 scattered single days or pairs.
+The fallback `/forecast/demand/total/day-ahead` either returns nothing for those days or returns rows
+stamped with a much later `publishTime` (e.g. delivery 2026-02-01 → published 2026-03-15; delivery
+2025-08-10 → published 2025-09-15). Those were backfilled after the fact, so they were **not available at
+decision time** and the as-of rule rightly ignores them. Each DATL vintage covers only the next UTC day, so a
+missing vintage means no demand forecast for that day: `demand_fc_mw` (and penetration, residual load, demand
+ramps and age) is **NaN on 11.6% of spine rows**, including most of the 2026-01 → 2026-03 and 2026-05 test months.
+LightGBM handles the NaNs natively; logistic regression median-imputes them. NDF (published every 30 min, no gap
+in Feb 2026) is the natural fix and is the M8 extension.
+
+**WINDFOR schedule change.** Until late Oct 2024 each vintage published on day D covers delivery from
+**D 21:00Z** to D+2 21:00Z (49 hourly points). Delivery times during day D are therefore covered only by the
+previous day's vintages, so forecast age at `d` is often 12–20 h; that's why p95 is 15.5 h. From about
+2024-10-20 vintages start ~6 h before their publish time (73 points), and age falls to ≤ 4.5 h.
+7 days have 7 vintages instead of 8.
+
+**FUELHH late rows.** 1,819 rows (92 periods) have a publishTime 1–204 min after period end (otherwise exactly
+0). The `publishTime ≤ d` mask blanks them: FUELHH-derived features are 0.08–0.14% null.
+
+Other core features are 0% null.
