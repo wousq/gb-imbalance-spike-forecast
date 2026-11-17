@@ -112,3 +112,66 @@ def pooled_metrics(preds: pd.DataFrame, cfg: Config = CFG) -> pd.DataFrame:
                 }
             )
     return pd.DataFrame(rows)
+
+
+def headline_table(by_fold: pd.DataFrame, pooled: pd.DataFrame) -> pd.DataFrame:
+    """Per-month means of the headline metrics next to the pooled values (SPEC §12.2)."""
+    g = by_fold.groupby(["threshold_mode", "model"], sort=False)
+    out = g[list(HEADLINE)].mean().add_suffix("_month_mean")
+    out["months_scored"] = g["pr_auc"].count()
+    out["months"] = g["fold"].nunique()
+    pool = pooled.set_index(["threshold_mode", "model"])[list(HEADLINE)].add_suffix("_pooled")
+    return out.join(pool).reset_index()
+
+
+def paired_comparison(
+    by_fold: pd.DataFrame, ref: str = "lgbm", cfg: Config = CFG, metric: str = "pr_auc"
+) -> pd.DataFrame:
+    """Per-month ``metric`` differences ``ref - other`` with months won and a bootstrap CI.
+
+    Months where either model's metric is undefined (no positives) are excluded and counted. The CI
+    is the 2.5/97.5 percentile of the mean difference over ``bootstrap_resamples`` resamples of
+    months with replacement (seed ``cfg.seed``).
+    """
+    rows = []
+    for mode, g in by_fold.groupby("threshold_mode", sort=False):
+        piv = g.pivot(index="fold", columns="model", values=metric)
+        if ref not in piv:
+            continue
+        same_score = {
+            m
+            for m, sp in cfg.model_registry.items()
+            if ref in cfg.model_registry and sp[0] == cfg.model_registry[ref][0]
+        }
+        # variants that share ref's ranking score have identical PR-AUC by construction
+        for other in [c for c in piv.columns if c != ref and c not in same_score]:
+            d = (piv[ref] - piv[other]).dropna().to_numpy()
+            rng = np.random.default_rng(cfg.seed)
+            if len(d):
+                idx = rng.integers(0, len(d), size=(cfg.bootstrap_resamples, len(d)))
+                boot = d[idx].mean(axis=1)
+                lo, hi = np.percentile(boot, [2.5, 97.5])
+            else:
+                lo = hi = float("nan")
+            rows.append(
+                {
+                    "threshold_mode": mode,
+                    "model": ref,
+                    "vs": other,
+                    "metric": metric,
+                    "mean_diff": float(d.mean()) if len(d) else float("nan"),
+                    "ci_low": float(lo),
+                    "ci_high": float(hi),
+                    "months_won": int((d > 0).sum()),
+                    "months_compared": int(len(d)),
+                    "months_total": int(len(piv)),
+                }
+            )
+    return pd.DataFrame(rows)
+
+
+def positive_rate_by_month(preds: pd.DataFrame) -> pd.DataFrame:
+    """Share of test half-hours labelled as spikes, per month (rows) and mode (columns)."""
+    tab = preds.groupby(["fold", "threshold_mode"])["y"].mean().unstack("threshold_mode")
+    tab.index.name = "month"
+    return tab
