@@ -176,3 +176,69 @@ def make_logreg(cfg: Config = CFG) -> Pipeline:
             ("lr", LogisticRegression(C=cfg.logreg_c, max_iter=cfg.logreg_max_iter)),
         ]
     )
+
+
+def make_lgbm(cfg: Config = CFG) -> lgb.LGBMClassifier:
+    """Primary model with the fixed SPEC §7 hyperparameters."""
+    return lgb.LGBMClassifier(**dict(cfg.lgbm_params), n_jobs=cfg.n_jobs)
+
+
+def _logit(p: np.ndarray, clip: float) -> np.ndarray:
+    """Return the clipped logit of p as a column vector."""
+    p = np.clip(p, clip, 1 - clip)
+    return np.log(p / (1 - p)).reshape(-1, 1)
+
+
+@dataclass
+class Calibrator:
+    """Post-hoc calibration fitted on the chronological cal split (SPEC §7.1).
+
+    predict_iso falls back to the sigmoid when cal has too few positives; prob_input=False fits the
+    sigmoid on raw scores that are not probabilities (persistence ratios).
+    """
+
+    iso: IsotonicRegression | None
+    sig: LogisticRegression | None
+    iso_fallback: bool
+    clip: float = CFG.prob_clip
+    prob_input: bool = True
+
+    def _sig_x(self, raw: np.ndarray) -> np.ndarray:
+        """Return the sigmoid input: logit of p, or the raw score."""
+        raw = np.asarray(raw, dtype="float64")
+        return _logit(raw, self.clip) if self.prob_input else raw.reshape(-1, 1)
+
+    @classmethod
+    def fit(
+        cls, raw: np.ndarray, y: np.ndarray, cfg: Config = CFG, prob_input: bool = True
+    ) -> Calibrator:
+        """Fit isotonic and sigmoid calibrators on the cal split."""
+        y = np.asarray(y)
+        kw = {"clip": cfg.prob_clip, "prob_input": prob_input}
+        if len(np.unique(y)) < 2:
+            log.warning("calibration split has one class; calibrators fall back to raw scores")
+            return cls(iso=None, sig=None, iso_fallback=True, **kw)
+        x = cls(iso=None, sig=None, iso_fallback=True, **kw)._sig_x(raw)
+        sig = LogisticRegression(C=cfg.sigmoid_c).fit(x, y)
+        npos = int(y.sum())
+        if npos < cfg.min_cal_positives:
+            log.warning(
+                "cal has %d positives (< %d): isotonic falls back to sigmoid",
+                npos,
+                cfg.min_cal_positives,
+            )
+            return cls(iso=None, sig=sig, iso_fallback=True, **kw)
+        iso = IsotonicRegression(out_of_bounds="clip", y_min=0, y_max=1).fit(raw, y)
+        return cls(iso=iso, sig=sig, iso_fallback=False, **kw)
+
+    def predict_sig(self, raw: np.ndarray) -> np.ndarray:
+        """Return sigmoid-calibrated probabilities."""
+        if self.sig is None:
+            return np.clip(np.asarray(raw, dtype="float64"), 0.0, 1.0)
+        return self.sig.predict_proba(self._sig_x(raw))[:, 1]
+
+    def predict_iso(self, raw: np.ndarray) -> np.ndarray:
+        """Return isotonic-calibrated probabilities (sigmoid on fallback)."""
+        if self.iso is None:
+            return self.predict_sig(raw)
+        return self.iso.predict(raw)
