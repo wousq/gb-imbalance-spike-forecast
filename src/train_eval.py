@@ -131,3 +131,48 @@ def fold_thresholds(
 def label(price: pd.Series, tau: float | pd.Series) -> pd.Series:
     """Binary spike label ``1[price > tau]`` as int8 (NaN prices must be dropped beforehand)."""
     return (price > tau).astype("int8")
+
+
+# ---------------------------------------------------------------------------------------------
+# Models
+# ---------------------------------------------------------------------------------------------
+
+
+def model_matrix(df: pd.DataFrame, cfg: Config = CFG) -> pd.DataFrame:
+    """The model inputs, selected by the explicit ``FEATURE_COLUMNS`` list (never by exclusion)."""
+    return df.loc[:, list(cfg.feature_columns)]
+
+
+@dataclass
+class SeasonalPrior:
+    """Baseline 1: Laplace-smoothed spike rate per (``halfhour_utc_idx``, ``is_weekend``) cell."""
+
+    rates: dict[tuple[int, int], float] = field(default_factory=dict)
+
+    def fit(self, df: pd.DataFrame, y: pd.Series) -> SeasonalPrior:
+        """Fit the smoothed spike rate per cell on the training rows."""
+        g = pd.DataFrame(
+            {"h": df["halfhour_utc_idx"].astype(int), "w": df["is_weekend"].astype(int), "y": y}
+        )
+        agg = g.groupby(["h", "w"])["y"].agg(["sum", "count"])
+        self.rates = {
+            k: (s + 1) / (n + 2)
+            for k, s, n in zip(agg.index, agg["sum"], agg["count"], strict=True)
+        }
+        return self
+
+    def predict(self, df: pd.DataFrame) -> np.ndarray:
+        """Return each row's cell rate (0.5 for an unseen cell)."""
+        keys = zip(df["halfhour_utc_idx"].astype(int), df["is_weekend"].astype(int), strict=True)
+        return np.array([self.rates.get(k, 0.5) for k in keys], dtype="float64")
+
+
+def make_logreg(cfg: Config = CFG) -> Pipeline:
+    """Baseline 2: median impute -> standardise -> L2 logistic regression (not calibrated)."""
+    return Pipeline(
+        [
+            ("impute", SimpleImputer(strategy="median")),
+            ("scale", StandardScaler()),
+            ("lr", LogisticRegression(C=cfg.logreg_c, max_iter=cfg.logreg_max_iter)),
+        ]
+    )
