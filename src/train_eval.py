@@ -242,3 +242,115 @@ class Calibrator:
         if self.iso is None:
             return self.predict_sig(raw)
         return self.iso.predict(raw)
+
+
+def persistence_scores(frame: pd.DataFrame, tau: pd.Series) -> pd.DataFrame:
+    """Persistence ranking scores (SPEC 12.3), built only from feature-frame columns known at d.
+
+    ``s_persist_last = price_last / tau`` and ``s_persist_max24 = price_max_24h / tau`` (unitless).
+    """
+    return pd.DataFrame(
+        {
+            "s_persist_last": frame["price_last"] / tau,
+            "s_persist_max24": frame["price_max_24h"] / tau,
+        },
+        index=frame.index,
+    )
+
+
+def _fit_lgbm(
+    X_tr: pd.DataFrame,  # noqa: N803
+    y_tr: pd.Series,
+    core: np.ndarray,
+    X_te: pd.DataFrame,  # noqa: N803
+    cfg: Config,
+) -> tuple[lgb.LGBMClassifier, Calibrator, np.ndarray]:
+    """LightGBM on the core split, calibrated on the cal split; returns raw test scores."""
+    booster = make_lgbm(cfg).fit(X_tr[core], y_tr[core])
+    calib = Calibrator.fit(booster.predict_proba(X_tr[~core])[:, 1], y_tr[~core].to_numpy(), cfg)
+    return booster, calib, booster.predict_proba(X_te)[:, 1]
+
+
+@dataclass
+class FoldResult:
+    """Predictions and fitted LightGBM pieces from one fold."""
+
+    preds: pd.DataFrame
+    booster: lgb.LGBMClassifier
+    calibrator: Calibrator
+    tau: float
+    contrib: pd.DataFrame | None = None
+
+
+def run_fold(
+    df: pd.DataFrame, fold: Fold, mode: str, cfg: Config = CFG, with_contrib: bool = False
+) -> FoldResult:
+    """Fit all models on the fold's training window and predict its test month."""
+    train, test = fold_frames(df, fold, mode)
+    tau_tr, tau_te = fold_thresholds(train, test, mode, cfg)
+    y_tr, y_te = label(train["price_t"], tau_tr), label(test["price_t"], tau_te)
+    tau = float(tau_tr.iloc[-1]) if mode == "trailing95" else float(tau_tr.iloc[0])
+    X_tr, X_te = model_matrix(train, cfg), model_matrix(test, cfg)  # noqa: N806
+
+    b1 = SeasonalPrior().fit(train, y_tr)
+    lr = make_logreg(cfg).fit(X_tr, y_tr)
+
+    cal_start = fold.test_start - pd.DateOffset(months=cfg.cal_months)
+    core = np.asarray(train.index < cal_start)
+    booster, calib, raw_te = _fit_lgbm(X_tr, y_tr, core, X_te, cfg)
+
+    # price-state + calendar ablation (SPEC 12.3)
+    po = list(cfg.price_only_features)
+    _, calib_po, raw_po = _fit_lgbm(X_tr[po], y_tr, core, X_te[po], cfg)
+
+    # NDF ablation (SPEC 12.3): same model without the NDF features
+    no_ndf = [c for c in cfg.feature_columns if c not in cfg.ndf_features]
+    _, calib_nn, raw_nn = _fit_lgbm(X_tr[no_ndf], y_tr, core, X_te[no_ndf], cfg)
+
+    # persistence: ratio scores ranked directly, isotonic-calibrated on the cal split only
+    s_tr, s_te = persistence_scores(train, tau_tr), persistence_scores(test, tau_te)
+    persist = {}
+    for name in ("persist_last", "persist_max24"):
+        col = f"s_{name}"
+        fill = float(s_tr.loc[core, col].median())  # rare NaN lags (missing price rows)
+        tr_s, te_s = s_tr[col].fillna(fill).to_numpy(), s_te[col].fillna(fill).to_numpy()
+        c = Calibrator.fit(tr_s[~core], y_tr[~core].to_numpy(), cfg, prob_input=False)
+        persist[col], persist[f"p_{name}"] = te_s, c.predict_iso(te_s)
+
+    preds = pd.DataFrame(
+        {
+            "fold": fold.name,
+            "threshold_mode": mode,
+            "y": y_te.to_numpy(),
+            "tau": tau_te.to_numpy(),
+            "price_t": test["price_t"].to_numpy(),
+            "p_baseline1": b1.predict(test),
+            "p_logreg": lr.predict_proba(X_te)[:, 1],
+            "p_lgbm_raw": raw_te,
+            "p_lgbm_iso": calib.predict_iso(raw_te),
+            "p_lgbm_sig": calib.predict_sig(raw_te),
+            "p_lgbm_price_only_raw": raw_po,
+            "p_lgbm_price_only": calib_po.predict_iso(raw_po),
+            "p_lgbm_no_ndf_raw": raw_nn,
+            "p_lgbm_no_ndf": calib_nn.predict_iso(raw_nn),
+            **persist,
+            "iso_fallback": calib.iso_fallback,
+        },
+        index=test.index,
+    )
+    log.info(
+        "fold %s %-10s tau=%7.2f train=%d (core %d) test=%d pos_rate=%.3f%s",
+        fold.name,
+        mode,
+        float(tau_te.mean()),
+        len(train),
+        int(core.sum()),
+        len(test),
+        y_te.mean(),
+        " [iso->sigmoid]" if calib.iso_fallback else "",
+    )
+    contrib = None
+    if with_contrib:
+        c = booster.booster_.predict(X_te, pred_contrib=True)
+        contrib = pd.DataFrame(c[:, :-1], columns=list(cfg.feature_columns), index=test.index)
+    return FoldResult(preds=preds, booster=booster, calibrator=calib, tau=tau, contrib=contrib)
