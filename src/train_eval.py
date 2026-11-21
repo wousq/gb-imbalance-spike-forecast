@@ -354,3 +354,119 @@ def run_fold(
         c = booster.booster_.predict(X_te, pred_contrib=True)
         contrib = pd.DataFrame(c[:, :-1], columns=list(cfg.feature_columns), index=test.index)
     return FoldResult(preds=preds, booster=booster, calibrator=calib, tau=tau, contrib=contrib)
+
+
+# ---------------------------------------------------------------------------------------------
+# Walk-forward driver
+# ---------------------------------------------------------------------------------------------
+
+
+@dataclass
+class WalkForward:
+    """All folds' predictions plus the metric tables built from them."""
+
+    preds: pd.DataFrame
+    by_fold: pd.DataFrame
+    pooled: pd.DataFrame
+    contrib: pd.DataFrame | None
+    final: dict[str, FoldResult]
+    headline: pd.DataFrame | None = None
+    paired: pd.DataFrame | None = None
+    pos_rate: pd.DataFrame | None = None
+
+
+def walk_forward(
+    df: pd.DataFrame, modes: tuple[str, ...], folds: list[Fold] | None = None, cfg: Config = CFG
+) -> WalkForward:
+    """Run every fold for every threshold mode; returns predictions and metric tables."""
+    folds = folds or make_folds(cfg)
+    all_preds, contribs, final = [], [], {}
+    for mode in modes:
+        for fold in folds:
+            res = run_fold(df, fold, mode, cfg, with_contrib=(mode == cfg.shap_mode))
+            all_preds.append(res.preds)
+            if res.contrib is not None:
+                contribs.append(res.contrib)
+            final[mode] = res  # last fold wins
+    preds = pd.concat(all_preds)
+    preds.index.name = "t"
+    by_fold = metric_table(preds, cfg)
+    pooled = pooled_metrics(preds, cfg)
+    pos = positive_rate_by_month(preds)
+    _log_pos_rate_band(pos, cfg)
+    return WalkForward(
+        preds=preds,
+        by_fold=by_fold,
+        pooled=pooled,
+        contrib=pd.concat(contribs) if contribs else None,
+        final=final,
+        headline=headline_table(by_fold, pooled),
+        paired=paired_comparison(by_fold, "lgbm", cfg),
+        pos_rate=pos,
+    )
+
+
+def _log_pos_rate_band(pos: pd.DataFrame, cfg: Config) -> None:
+    """SPEC §12.2 sanity check (logged, not asserted): trailing95 monthly positive rates."""
+    if cfg.primary_threshold_mode not in pos:
+        return
+    lo, hi = cfg.pos_rate_band
+    r = pos[cfg.primary_threshold_mode]
+    inside = int(((r >= lo) & (r <= hi)).sum())
+    level = logging.INFO if inside >= cfg.pos_rate_band_min_months else logging.WARNING
+    log.log(
+        level,
+        "%s: %d/%d months have a positive rate in [%.0f%%, %.0f%%]",
+        cfg.primary_threshold_mode,
+        inside,
+        len(r),
+        lo * 100,
+        hi * 100,
+    )
+
+
+# ---------------------------------------------------------------------------------------------
+# CLI
+# ---------------------------------------------------------------------------------------------
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the walk-forward and write every SPEC §8.5 artefact, or score the latest slot."""
+    ap = argparse.ArgumentParser(description="Walk-forward evaluation and live scoring.")
+    ap.add_argument(
+        "--threshold-mode",
+        choices=[*CFG.threshold_modes, "all"],
+        default="all",
+        help="threshold mode(s) to run (default: all three)",
+    )
+    ap.add_argument("--score-latest", action="store_true")
+    args = ap.parse_args(argv)
+    logging.basicConfig(
+        level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s", stream=sys.stdout
+    )
+    if args.score_latest:
+        return score_latest(CFG)
+
+    from src.features import load_raw_tables
+    from src.report import write_reports
+
+    df = pd.read_parquet(CFG.processed_dir / CFG.features_file).set_index("t")
+    modes = CFG.threshold_modes if args.threshold_mode == "all" else (args.threshold_mode,)
+    t0 = time.perf_counter()
+    wf = walk_forward(df, modes)
+    log.info("walk-forward done in %.0fs", time.perf_counter() - t0)
+
+    bundle_mode = CFG.shap_mode if CFG.shap_mode in wf.final else modes[0]
+    bundle = bundle_from(wf.final[bundle_mode], bundle_mode)
+    save_bundle(bundle)
+    m0 = pd.Timestamp(CFG.latency_month + "-01", tz="UTC")
+    raw = load_raw_tables(m0, m0 + pd.offsets.MonthBegin(1))
+    lat = latency_benchmark(raw, bundle)
+    write_reports(wf, lat, CFG)
+    print(json.dumps(lat, indent=1))
+    print(wf.pooled.round(4).to_string(index=False))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
