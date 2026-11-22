@@ -202,3 +202,298 @@ def plot_shap(contrib: pd.DataFrame, cfg: Config) -> pd.Series:
     ax.grid(False, axis="y")
     _save(fig, "feature_importance_shap.png", cfg)
     return imp.sort_values(ascending=False)
+
+
+def _md_table(df: pd.DataFrame, digits: int = 3) -> str:
+    """Render a DataFrame as a Markdown table."""
+    cols = list(df.columns)
+    lines = ["| " + " | ".join(cols) + " |", "|" + "|".join("---" for _ in cols) + "|"]
+    for _, r in df.iterrows():
+        cells = [f"{v:.{digits}f}" if isinstance(v, float) else str(v) for v in r.to_numpy()]
+        lines.append("| " + " | ".join(cells) + " |")
+    return "\n".join(lines)
+
+
+def _ordered_modes(df: pd.DataFrame, cfg: Config) -> list[str]:
+    """Return the threshold modes present, in config order."""
+    present = set(df["threshold_mode"])
+    return [m for m in cfg.threshold_modes if m in present]
+
+
+def headline_markdown(head: pd.DataFrame, mode: str, cfg: Config) -> str:
+    """Per-month means and pooled values for one mode, models in registry order."""
+    h = head[head["threshold_mode"] == mode].set_index("model")
+    order = [m for m in cfg.model_registry if m in h.index]
+    t = pd.DataFrame(
+        {
+            "model": [NAME.get(m, m) for m in order],
+            "PR-AUC (month mean)": h.loc[order, "pr_auc_month_mean"].to_numpy(),
+            "PR-AUC lift": h.loc[order, "pr_auc_lift_month_mean"].to_numpy(),
+            "Brier skill (month mean)": h.loc[order, "brier_skill_month_mean"].to_numpy(),
+            "precision@5% (month mean)": h.loc[order, "precision_top5_month_mean"].to_numpy(),
+            "PR-AUC (pooled)": h.loc[order, "pr_auc_pooled"].to_numpy(),
+            "Brier skill (pooled)": h.loc[order, "brier_skill_pooled"].to_numpy(),
+        }
+    )
+    n = int(h["months_scored"].iloc[0])
+    tot = int(h["months"].iloc[0])
+    return _md_table(t) + f"\n\nMonth means over {n} of {tot} test months with at least one spike."
+
+
+def paired_markdown(paired: pd.DataFrame, mode: str) -> str:
+    """lgbm vs every other model: mean per-month PR-AUC difference, CI and months won."""
+    p = paired[paired["threshold_mode"] == mode]
+    cis = [f"[{lo:+.3f}, {hi:+.3f}]" for lo, hi in zip(p["ci_low"], p["ci_high"], strict=True)]
+    won = [f"{w}/{c}" for w, c in zip(p["months_won"], p["months_compared"], strict=True)]
+    t = pd.DataFrame(
+        {
+            "LightGBM + isotonic vs": [NAME.get(v, v) for v in p["vs"]],
+            "mean PR-AUC difference": p["mean_diff"].to_numpy(),
+            "95% bootstrap CI": cis,
+            "months won": won,
+        }
+    )
+    return _md_table(t)
+
+
+FINDINGS = (
+    ("persist_max24", "Does it beat persistence (24 h max / \u03c4)?"),
+    ("persist_last", "Does it beat persistence (last price / \u03c4)?"),
+    ("lgbm_price_only", "Value of the grid features (vs LightGBM on price + calendar only):"),
+    ("lgbm_no_ndf", "Effect of the NDF features (vs LightGBM without them):"),
+    ("logreg", "Versus logistic regression:"),
+)
+
+
+def findings_markdown(paired: pd.DataFrame, mode: str) -> str:
+    """Generated sentences from the paired table (so README numbers never drift)."""
+    p = paired[paired["threshold_mode"] == mode].set_index("vs")
+    lines = []
+    for other, q in FINDINGS:
+        if other not in p.index:
+            continue
+        r = p.loc[other]
+        sig = r["ci_low"] > 0 or r["ci_high"] < 0
+        verdict = (
+            "the interval excludes zero"
+            if sig
+            else "the interval includes zero, so the difference is not distinguishable from noise"
+        )
+        lines.append(
+            f"- **{q}** LightGBM + isotonic minus {NAME.get(other, other)}: mean per-month PR-AUC "
+            f"difference {r['mean_diff']:+.3f} (95% CI [{r['ci_low']:+.3f}, {r['ci_high']:+.3f}]); "
+            f"LightGBM wins {int(r['months_won'])} of {int(r['months_compared'])} months; "
+            f"{verdict}."
+        )
+    return "\n".join(lines)
+
+
+def results_markdown(
+    wf: WalkForward, cfg: Config = CFG, importance: pd.Series | None = None
+) -> str:
+    """Primary-mode results block: headline table, paired comparison, generated findings,
+    positive-rate check and top features. Every number comes from the run's tables."""
+    prim = cfg.primary_threshold_mode
+    g = wf.pooled[wf.pooled["threshold_mode"] == prim]
+    n, pr = int(g["n"].iloc[0]), float(g["pos_rate"].iloc[0])
+    parts = [
+        f"**{MODE_TITLE.get(prim, prim)}**: {n:,} out-of-sample half-hours over "
+        f"{int(wf.headline['months'].iloc[0])} test months, pooled positive rate {pr:.3f}\n\n"
+        + headline_markdown(wf.headline, prim, cfg)
+    ]
+    if wf.paired is not None:
+        parts.append(
+            "Paired per-month PR-AUC differences, LightGBM + isotonic minus each model:\n\n"
+            + paired_markdown(wf.paired, prim)
+        )
+        parts.append(findings_markdown(wf.paired, prim))
+    if wf.pos_rate is not None and prim in wf.pos_rate:
+        r = wf.pos_rate[prim]
+        lo, hi = cfg.pos_rate_band
+        inside = int(((r >= lo) & (r <= hi)).sum())
+        parts.append(
+            f"Monthly positive rate under {prim}: {r.min():.3f} to {r.max():.3f}; "
+            f"{inside} of {len(r)} months inside {lo * 100:.0f}-{hi * 100:.0f} percent."
+        )
+    if importance is not None and len(importance):
+        top = ", ".join(f"`{k}` ({v:.3f})" for k, v in importance.head(6).items())
+        parts.append(f"Largest mean |SHAP| contributions (log-odds, LightGBM, {prim}): {top}.")
+    return "\n\n".join(parts)
+
+
+def sensitivity_markdown(wf: WalkForward, cfg: Config = CFG) -> str:
+    """Compact tables for the non-primary threshold modes."""
+    parts = []
+    keep = ["baseline1", "logreg", "persist_last", "lgbm"]
+    for mode in _ordered_modes(wf.pooled, cfg):
+        if mode == cfg.primary_threshold_mode:
+            continue
+        h = wf.headline[wf.headline["threshold_mode"] == mode].set_index("model")
+        order = [m for m in keep if m in h.index]
+        t = pd.DataFrame(
+            {
+                "model": [NAME.get(m, m) for m in order],
+                "PR-AUC (month mean)": h.loc[order, "pr_auc_month_mean"].to_numpy(),
+                "Brier skill (month mean)": h.loc[order, "brier_skill_month_mean"].to_numpy(),
+                "PR-AUC (pooled)": h.loc[order, "pr_auc_pooled"].to_numpy(),
+            }
+        )
+        pr = float(wf.pooled[wf.pooled["threshold_mode"] == mode]["pos_rate"].iloc[0])
+        scored = int(h["months_scored"].iloc[0])
+        text = (
+            f"**{MODE_TITLE.get(mode, mode)}**: pooled positive rate {pr:.3f}; month means "
+            f"over {scored} of {int(h['months'].iloc[0])} months with a spike.\n\n" + _md_table(t)
+        )
+        if wf.paired is not None:
+            q = wf.paired[(wf.paired["threshold_mode"] == mode) & (wf.paired["vs"] == "logreg")]
+            if len(q):
+                r = q.iloc[0]
+                text += (
+                    f"\n\nLightGBM + isotonic minus logistic regression, per-month PR-AUC: "
+                    f"{r['mean_diff']:+.3f} (95% CI [{r['ci_low']:+.3f}, "
+                    f"{r['ci_high']:+.3f}]), {int(r['months_won'])} of "
+                    f"{int(r['months_compared'])} months won."
+                )
+        parts.append(text)
+    return "\n\n".join(parts)
+
+
+def latency_markdown(lat: dict[str, Any]) -> str:
+    """Latency sentence (kept in its own README block: timings differ between runs)."""
+    return (
+        f"One month ({lat['batch_rows']:,} half-hours): features + scoring in "
+        f"{lat['batch_seconds_median']:.2f} s (median of {len(lat['batch_seconds_runs'])} runs). "
+        f"Single row from a {lat.get('lookback_days', '?')}-day raw window: p50 "
+        f"{lat['single_ms_p50']:.0f} ms, p95 {lat['single_ms_p95']:.0f} ms "
+        f"({lat['single_n']} random half-hours)."
+    )
+
+
+def update_readme(block: str, cfg: Config = CFG, which: str = "results") -> None:
+    """Replace the text between a pair of README markers."""
+    start, end = MARKERS[which]
+    path = cfg.readme_path
+    text = path.read_text(encoding="utf-8")
+    if start not in text or end not in text:
+        log.warning("README has no %s markers; not updated", which)
+        return
+    pat = re.compile(re.escape(start) + ".*?" + re.escape(end), re.S)
+    new = pat.sub(lambda _: f"{start}\n{block}\n{end}", text)
+    path.write_text(new, encoding="utf-8", newline="\n")
+
+
+def plot_positive_rate(pos: pd.DataFrame, cfg: Config) -> None:
+    """Monthly positive rate per threshold mode, with the trailing95 sanity band."""
+    fig, ax = plt.subplots(figsize=(8, 4.0))
+    x = np.arange(len(pos))
+    colors = ["#257de0", "#f47230", "#00b894"]
+    modes = [m for m in cfg.threshold_modes if m in pos]
+    for c, mode in zip(colors, modes, strict=False):
+        ax.plot(
+            x,
+            pos[mode].to_numpy(),
+            color=c,
+            lw=2,
+            marker="o",
+            ms=4,
+            mec="white",
+            mew=1.2,
+            label=mode,
+        )
+    lo, hi = cfg.pos_rate_band
+    ax.axhspan(lo, hi, color=GRID, alpha=0.6, lw=0, label=f"{lo * 100:.0f}-{hi * 100:.0f}% band")
+    ax.set_xticks(x, pos.index, rotation=60, ha="right")
+    ax.set_xlim(-0.5, len(pos) - 0.5)
+    ax.set_ylim(0, None)
+    ax.yaxis.set_major_formatter(PercentFormatter(1.0))
+    _style(ax, "Share of test half-hours labelled as spikes", "Test month", "Positive rate")
+    _legend(ax, loc="upper left")
+    _save(fig, "positive_rate_by_month.png", cfg)
+
+
+def write_reports(
+    wf: WalkForward, lat: dict[str, Any], cfg: Config = CFG, readme: bool = True
+) -> None:
+    """Write every SPEC §8.5 / §12.2 artefact to ``cfg.reports_dir``."""
+    out = cfg.reports_dir
+    out.mkdir(parents=True, exist_ok=True)
+    wf.by_fold.to_csv(out / "metrics_by_fold.csv", index=False)
+    pooled = {
+        mode: {
+            r["model"]: {k: r[k] for k in METRIC_COLS + ["n", "pos_rate"]} for _, r in g.iterrows()
+        }
+        for mode, g in wf.pooled.groupby("threshold_mode")
+    }
+    heads = {
+        mode: {
+            r["model"]: {k: v for k, v in r.items() if k not in ("threshold_mode", "model")}
+            for _, r in g.iterrows()
+        }
+        for mode, g in wf.headline.groupby("threshold_mode")
+    }
+    (out / "metrics_summary.json").write_text(
+        json.dumps({"pooled": pooled, "per_month": heads}, indent=2, default=float)
+    )
+    wf.headline.to_csv(out / "metrics_headline.csv", index=False)
+    wf.paired.to_csv(out / "paired_comparison.csv", index=False)
+    wf.pos_rate.to_csv(out / "positive_rate_by_month.csv")
+    tau = (
+        wf.preds.groupby(["threshold_mode", "fold"])
+        .agg(
+            tau_mean=("tau", "mean"),
+            tau_min=("tau", "min"),
+            tau_max=("tau", "max"),
+            n=("y", "size"),
+            pos_rate=("y", "mean"),
+            iso_fallback=("iso_fallback", "first"),
+        )
+        .reset_index()
+    )
+    tau.to_csv(out / "tau_by_fold.csv", index=False)
+    prob_cols = sorted({c for pair in cfg.model_registry.values() for c in pair if c in wf.preds})
+    cols = ["fold", "threshold_mode", "y", "tau"] + prob_cols
+    wf.preds[cols].reset_index().to_parquet(out / "predictions.parquet", index=False)
+    (out / "latency.json").write_text(json.dumps(lat, indent=2))
+
+    main = wf.preds[wf.preds["threshold_mode"] == cfg.shap_mode]
+    if main.empty:
+        main = wf.preds
+    main_folds = wf.by_fold[wf.by_fold["threshold_mode"] == main["threshold_mode"].iloc[0]]
+    plot_reliability(
+        main,
+        ["lgbm", "lgbm_sig", "lgbm_raw", "lgbm_price_only"],
+        "reliability_lgbm.png",
+        "Reliability: LightGBM",
+        cfg,
+    )
+    plot_reliability(
+        main,
+        ["logreg", "persist_last", "persist_max24"],
+        "reliability_logreg.png",
+        "Reliability: logistic regression and persistence",
+        cfg,
+    )
+    plot_pr_curves(main, cfg)
+    plot_pr_auc_by_fold(main_folds, cfg)
+    plot_positive_rate(wf.pos_rate, cfg)
+    imp = None
+    if wf.contrib is not None:
+        imp = plot_shap(wf.contrib, cfg)
+        imp.rename("mean_abs_shap").to_csv(out / "shap_importance.csv")
+
+    block = results_markdown(wf, cfg, imp)
+    sens = sensitivity_markdown(wf, cfg)
+    (out / "summary.md").write_text(
+        "# Walk-forward results\n\n"
+        + block
+        + "\n\n## Sensitivity modes\n\n"
+        + sens
+        + "\n\n## Latency\n\n"
+        + latency_markdown(lat)
+        + "\n",
+        encoding="utf-8",
+    )
+    if readme:
+        update_readme(block, cfg, "results")
+        update_readme(sens, cfg, "sensitivity")
+        update_readme(latency_markdown(lat), cfg, "latency")
