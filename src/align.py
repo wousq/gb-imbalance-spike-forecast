@@ -226,6 +226,6 @@ def asof_snapshot(
         too_old = np.asarray(too_old, dtype=bool)
         value = np.where(too_old, np.nan, value)
         pub = pub.mask(too_old)
-    return pd.DataFrame(
-        {"value": value, "publish_time": pub.to_numpy()}, index=requests_df.index
-    ).astype({"publish_time": NS_UTC})
+    out = pd.DataFrame({"value": value}, index=requests_df.index)
+    out["publish_time"] = pd.DatetimeIndex(pub).tz_convert("UTC").as_unit("ns")
+    return out
