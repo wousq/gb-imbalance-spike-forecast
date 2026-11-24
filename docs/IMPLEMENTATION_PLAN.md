@@ -140,3 +140,88 @@ under 5% for core features (excluding the first lookback day). Record any except
 - [ ] Rolling 7-day spike count at the fixed £200 threshold (lagged by `PRICE_LAG_MIN`).
 - [ ] An ablation table: LightGBM without price-state features, to show how much signal comes from
       the forecast-error and ramp features alone.
+
+---
+
+# Phase 2 (M9–M13)
+
+Auto-mode rules: no questions; choose the option most conservative about leakage and simplest to
+implement, and log it in DECISIONS.md. Write `docs/BLOCKED.md` only if a required step can't be done
+leak-free with the available data. Long jobs run detached with logs in `logs/` and a PID file. No tuning
+on test months. Report results honestly. Snapshot `reports/` to `reports/v1_baseline/` before M9's re-run.
+SPEC §12 has the definitions.
+
+## M9 — Trailing spike threshold and honest evaluation
+
+- [x] `tau_trailing_t`: 95th percentile of `P` over the 1,344 periods ending at `t − PRICE_LAG_MIN`
+      (`P.rolling(1344, min_periods=1000).quantile(0.95).shift(kP)`), stored in the feature table and also
+      used as the feature `price_p95_28d` (in `FEATURE_COLUMNS`).
+- [x] Threshold modes `("trailing95", "quantile95", "fixed200")` with primary `trailing95`; label
+      `y = price_t > tau_trailing_t`; rows with NaN `tau_trailing_t` dropped from train and test.
+      Baseline 1 under trailing95 is the smoothed per-cell rate of that label.
+- [x] Leakage tests: `tau_trailing_t` is invariant to prices after `t − PRICE_LAG_MIN`; positive control
+      (an in-window price set to 10× the window max changes it); perturbing `price_t` changes only `y_t`.
+      Confirm the tests fail against a deliberately leaky variant, then delete the variant.
+- [x] Headline metrics are per-month means (PR-AUC, PR-AUC lift, Brier skill, precision@top-5%) next to
+      pooled values. `reports/paired_comparison.csv`: per-month PR-AUC differences, months won, 95%
+      bootstrap CI (10,000 resamples over months, seed 42).
+- [x] `reports/positive_rate_by_month.csv` and `.png` for every mode; log whether at least 18/22
+      trailing95 months have a positive rate of 1–15%.
+- [x] Snapshot `reports/` → `reports/v1_baseline/` (text and PNG). Re-run the walk-forward, detached.
+
+**Done when:** new leakage tests pass (and failed on the leaky variant); trailing95 results exist; README
+shows per-month and pooled metrics with trailing95 as primary.
+
+## M10 — Persistence baselines and price-only ablation
+
+- [x] `persist_last` = `price_last / τ`, `persist_max24` = `price_max_24h / τ` (τ of the current mode),
+      isotonic-calibrated on the fold's last `CAL_MONTHS` training months.
+- [x] `lgbm_price_only`: LightGBM on price-state plus calendar features, same params and calibration.
+- [x] New models in `predictions.parquet`, `metrics_by_fold.csv`, the paired comparison and the
+      reliability plots.
+- [x] Tests: persistence scores come only from the feature frame; isotonic output is monotone; the
+      registry has baseline1, logreg, persist_last, persist_max24, lgbm_price_only, lgbm.
+
+**Done when:** the re-run includes the new models and the README answers "Does it beat persistence?"
+with paired numbers.
+
+## M11 — National Demand Forecast (NDF) features
+
+- [x] Probe NDF (M1 method); record fields, boundary, resolution, vintages, publish delay and late
+      copies in DATA_NOTES "NDF"; save a sample; add a network smoke test.
+- [x] Ingest `ndf` partitioned by publish date; backfill 2024-01-01 → 2026-10-31 detached until 0 failed.
+- [x] Features at `d`: `ndf_mw`, `ndf_age_min`, `ndf_ramp_1h`, `ndf_ramp_3h`, `residual_load_ndf_mw`,
+      `wind_penetration_ndf`, with `__publish_time` audit columns. Keep DATL features.
+- [x] Leakage tests cover NDF: audit, late-vintage injection at `t − 59 min`, positive control at `t − 61 min`.
+- [x] dq_report: `ndf_mw` null rate < 2% after the first lookback day, or gaps documented.
+- [x] Re-run walk-forward with an ablation `lgbm_no_ndf`.
+
+**Done when:** NDF features are in the matrix, leakage tests cover NDF, and the README states the
+paired per-month PR-AUC effect of NDF.
+
+## M12 — Battery value backtest (`src/value.py`)
+
+- [x] `BATTERY_*` config: 1 MW / 2 MWh, round-trip efficiency 0.88, degradation £10/MWh exported
+      (sensitivity 0, 10, 20); settles at `price_t`; actions fixed at `d`.
+- [x] Per-fold CHARGE_SLOTS (4 cheapest local slots, 22:00–07:00) and PEAK_SLOTS (4 dearest, 07:00–22:00)
+      from the training window → `reports/value/slots_by_fold.csv`.
+- [x] Strategies: fixed_schedule; forecast_<m> and forecast_with_fallback_<m> for m ∈ {lgbm, logreg,
+      persist_max24}; perfect_spike_forecast and perfect_spike_with_fallback (oracle).
+- [x] Causal θ per (strategy, month) from prior test months (grid 0.05–0.90; θ = 0.5 with < 3 prior
+      months) → `theta_by_month.csv`; main simulation continuous across 22 months.
+- [x] Outputs: strategy_summary.csv, monthly_profit.csv, cumulative_profit.png, theta_sensitivity.png
+      (diagnostic), value_summary.md → README between `<!-- VALUE:START -->` / `<!-- VALUE:END -->`.
+- [x] `tests/test_value.py`: SoC bounds and energy accounting, causality, θ causality, oracle dominance
+      and a hand-computed fixed schedule, slot causality, no discharge in CHARGE_SLOTs.
+
+**Done when:** `python -m src.value` runs, tests pass, artefacts exist, README has "What is the forecast
+worth?" with caveats.
+
+## M13 — Final README and polish
+
+- [x] README restructured (pitch, trust, architecture, results, value, sensitivity, limitations, how to
+      run, attribution); every number generated from or quoted exactly from `reports/`.
+- [x] Reproducibility: features → train_eval → value from cached raw data, detached; README numbers
+      regenerate unchanged.
+- [x] Housekeeping: CLAUDE.md, plan fully ticked, DECISIONS complete, .gitignore (logs/, binaries),
+      ruff clean, dead code and leaky variants removed.

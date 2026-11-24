@@ -460,3 +460,73 @@ prices. It uses seeded RNG and runs in under a second.
 | 8 | SHAP plots (implied `shap` dependency) | LightGBM `pred_contrib` | Same values, one less dependency |
 | 9 | Dependency list | Adds `matplotlib`, `numpy`; `ruff` for dev | Plots and linting |
 | 10 | Endpoint params stated as `from`/`to` | Probe-first M1 with documented fallbacks | Elexon endpoints differ in parameter names |
+
+---
+
+## 12. Phase 2 addendum
+
+Where this section conflicts with earlier sections, §12 wins.
+
+### 12.1 Trailing spike threshold (primary target)
+
+- `tau_trailing_t` = 95th percentile (linear interpolation) of `systemSellPrice` over the 1,344 spine
+  periods (28 days) ending at `startTime = t − PRICE_LAG_MIN`:
+  `P.rolling(1344, min_periods=1000).quantile(0.95).shift(kP)` on the spine-reindexed price series.
+  It is known at `d`, so it is stored in `features_spine.parquet` and also used as the feature
+  `price_p95_28d` in `FEATURE_COLUMNS`.
+- Label (`threshold_mode = "trailing95"`, the primary mode): `y_t = 1[price_t > tau_trailing_t]`. Rows
+  with NaN `tau_trailing_t` (about the first 28 days) are dropped from training and evaluation.
+- Sensitivity modes: `quantile95` (the §5 training-window percentile, now "legacy") and `fixed200`.
+- Baseline 1 under every mode: Laplace-smoothed per-cell rate of that mode's label on the training window.
+- Feature history needed for row `t` grows to 28 days + 2 h, so `feature_history_days` and the
+  single-row lookback become 30 days.
+
+### 12.2 Evaluation
+
+- Headline metrics are per-month means over the 22 test months, reported next to pooled values:
+  PR-AUC, PR-AUC lift (= PR-AUC / that month's positive rate; 1.0 = no skill), Brier skill vs Baseline 1,
+  precision@top-5%. Months without a positive are excluded from ranking metrics and counted.
+- Paired comparison (`reports/paired_comparison.csv`): per-month PR-AUC difference for lgbm vs every other
+  model; mean, months won, and a 95% percentile bootstrap CI of the mean (10,000 resamples of months,
+  seed 42).
+- Positive rate per month and mode: `reports/positive_rate_by_month.csv` / `.png`.
+
+### 12.3 Models (registry)
+
+`baseline1`, `logreg`, `persist_last`, `persist_max24`, `lgbm_price_only`, `lgbm`, plus ablation
+`lgbm_no_ndf` and calibration variants of `lgbm` (raw, sigmoid).
+
+- `persist_last` score = `price_last / τ`, `persist_max24` score = `price_max_24h / τ`, where τ is
+  `tau_trailing_t` (trailing95) or the fold's constant threshold. Probabilities come from the §7.1 manual
+  isotonic calibration on the fold's last `CAL_MONTHS` training months; nothing else is fitted.
+- `lgbm_price_only`: §7 LightGBM and calibration on price-state features (`price_last`, `price_prev`,
+  `niv_last`, `price_std_24h`, `price_max_24h`, `price_p95_28d`) plus calendar features.
+- `lgbm_no_ndf`: `lgbm` without the §12.4 NDF features.
+
+### 12.4 NDF features
+
+From Elexon dataset NDF (national boundary only), half-hourly delivery, many vintages per day, with the
+§4.2 as-of rule (`publishTime ≤ d`, at most `forecast_max_age_h` old) and `__publish_time` audit columns:
+`ndf_mw = snap(NDF, t)`, `ndf_age_min`, `ndf_ramp_1h`, `ndf_ramp_3h` (same-snapshot differences),
+`residual_load_ndf_mw = ndf_mw − wind_fc_mw`, `wind_penetration_ndf = wind_fc_mw / ndf_mw` (NaN if
+`ndf_mw ≤ 0`). DATL features are kept.
+
+### 12.5 Value backtest (`src/value.py`)
+
+A stylised, imbalance-exposed battery, used only on out-of-sample predictions:
+
+- 1 MW / 2 MWh; round-trip efficiency 0.88 (`η_c = η_d = √0.88`); SoC in `[0, E]`, starting at 0. A
+  full-power half-hour moves 0.5 MWh at the grid connection: discharge exports 0.5 MWh and removes
+  `0.5/η_d` from SoC; charge imports 0.5 MWh and adds `0.5·η_c`. Actions are reduced only to respect SoC
+  bounds. All flows settle at `price_t`. Degradation £10/MWh exported (sensitivity 0/10/20). No action
+  when `price_t` is missing.
+- The action for `t` is fixed at `d` from `p̂_t`, the battery state and slot schedules only.
+- Per fold, from the training window (Europe/London clock slots): CHARGE_SLOTS = 4 lowest mean-price
+  slots within 22:00–07:00; PEAK_SLOTS = 4 highest within 07:00–22:00.
+- Every strategy charges in a CHARGE_SLOT when SoC < E and never discharges there. `fixed_schedule`
+  discharges in PEAK_SLOTs. `forecast_<m>` discharges outside CHARGE_SLOTs when `p̂_t ≥ θ`.
+  `forecast_with_fallback_<m>` also follows the fixed schedule in a PEAK_SLOT if no alert-driven discharge
+  has happened that local day. Oracles replace `p̂_t` with `y_t` (θ = 0.5).
+- θ for test month k: the grid value in {0.05, …, 0.90} that maximises total profit over test months
+  before k (fresh battery per month); θ = 0.5 when fewer than 3 prior months exist. The main simulation
+  runs continuously across all test months.
