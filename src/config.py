@@ -306,6 +306,22 @@ class Config:
         )
     )
 
+    # ---- battery value backtest (SPEC 12.5) ---------------------------------------------------
+    value_dir: Path = ROOT / "reports" / "value"
+    battery_power_mw: float = 1.0
+    battery_energy_mwh: float = 2.0
+    battery_rte: float = 0.88  # round trip; eta_charge = eta_discharge = sqrt(0.88)
+    battery_deg_cost: float = 10.0  # GBP per MWh exported (headline)
+    battery_deg_costs: tuple[float, ...] = (0.0, 10.0, 20.0)  # sensitivity
+    battery_charge_window: tuple[int, int] = (22, 7)  # local hours, wraps midnight
+    battery_peak_window: tuple[int, int] = (7, 22)
+    battery_n_slots: int = 4
+    value_models: tuple[str, ...] = ("lgbm", "logreg", "persist_max24")
+    value_theta_grid: tuple[float, ...] = tuple(round(0.05 * i, 2) for i in range(1, 19))
+    theta_default: float = 0.5
+    oracle_theta: float = 0.5
+    value_min_prior_months: int = 3
+
     # ---- latency (SPEC §8.3) -----------------------------------------------------------------
     latency_batch_runs: int = 5
     latency_single_n: int = 200
