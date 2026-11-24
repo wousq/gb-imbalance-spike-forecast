@@ -244,3 +244,92 @@ def test_lags_cover_measured_publication_delays() -> None:
     assert price_released <= d, "PRICE_LAG_MIN too short for the measured price publication delay"
     assert fuel_released <= d, "FUELHH_LAG_MIN too short for the measured FUELHH release delay"
     assert CFG.price_lag_min % CFG.period_min == 0 and CFG.fuelhh_lag_min % CFG.period_min == 0
+
+
+# 8. trailing spike threshold -----------------------------------------------------------------
+WINDOW = pd.Timedelta(minutes=CFG.period_min * CFG.trailing_window_periods)
+
+
+def test_trailing_threshold_isolation(raw_session: RawTables, base: pd.DataFrame) -> None:
+    """Raw prices from the test month on change no training row's tau or label."""
+    test_start = pd.Timestamp("2025-04-01", tz="UTC")
+    r = copy_raw(raw_session)
+    m = r.prices["startTime"] >= test_start
+    r.prices.loc[m, "systemSellPrice"] = r.prices.loc[m, "systemSellPrice"] * 10 + 999
+    pert = build_features(r, START, END)
+    tr = base.index < test_start
+    assert base.loc[tr, "tau_trailing_t"].notna().all()
+    pd.testing.assert_series_equal(
+        pert.loc[tr, "tau_trailing_t"], base.loc[tr, "tau_trailing_t"], check_exact=True
+    )
+    pd.testing.assert_series_equal(
+        label(pert.loc[tr, "price_t"], pert.loc[tr, "tau_trailing_t"]),
+        label(base.loc[tr, "price_t"], base.loc[tr, "tau_trailing_t"]),
+        check_exact=True,
+    )
+
+
+@pytest.mark.parametrize("t", pick_targets(10, seed=21))
+def test_trailing_tau_ignores_unpublished_prices(
+    raw_session: RawTables, base: pd.DataFrame, t: pd.Timestamp
+) -> None:
+    """tau_trailing_t ignores prices after t - PRICE_LAG."""
+    r = copy_raw(raw_session)
+    m = r.prices["startTime"] > t - PRICE_LAG
+    r.prices.loc[m, "systemSellPrice"] = r.prices.loc[m, "systemSellPrice"] * 10 + 999
+    pert = build_features(r, START, END)
+    assert not np.isnan(base.loc[t, "tau_trailing_t"])
+    assert pert.loc[t, "tau_trailing_t"] == base.loc[t, "tau_trailing_t"]
+    assert pert.loc[t, "price_p95_28d"] == base.loc[t, "price_p95_28d"]
+
+
+@pytest.mark.parametrize("t", pick_targets(5, seed=22))
+def test_trailing_tau_positive_control(
+    raw_session: RawTables, base: pd.DataFrame, t: pd.Timestamp
+) -> None:
+    """Raising one in-window price (the window minimum) to 10x the window max moves the p95."""
+    r = copy_raw(raw_session)
+    p = r.prices
+    inwin = (p["startTime"] <= t - PRICE_LAG) & (p["startTime"] > t - PRICE_LAG - WINDOW)
+    wmax = p.loc[inwin, "systemSellPrice"].max()
+    i = p.loc[inwin, "systemSellPrice"].idxmin()
+    p.loc[i, "systemSellPrice"] = 10 * wmax
+    pert = build_features(r, START, END)
+    assert pert.loc[t, "tau_trailing_t"] != base.loc[t, "tau_trailing_t"]
+    assert pert.loc[t, "price_p95_28d"] != base.loc[t, "price_p95_28d"]
+
+
+@pytest.mark.parametrize("t", pick_targets(5, seed=23))
+def test_price_t_changes_only_its_label(
+    raw_session: RawTables, base: pd.DataFrame, t: pd.Timestamp
+) -> None:
+    """tau never uses price_t: moving price_t across tau flips y_t and changes nothing else at t."""
+    tau = base.loc[t, "tau_trailing_t"]
+    y0 = int(base.loc[t, "price_t"] > tau)
+    r = copy_raw(raw_session)
+    m = r.prices["startTime"] == t
+    assert m.sum() == 1
+    r.prices.loc[m, "systemSellPrice"] = tau - 1000.0 if y0 else tau + 1000.0
+    pert = build_features(r, START, END)
+    pd.testing.assert_series_equal(row(pert, t), row(base, t), check_exact=True)
+    assert pert.loc[t, "tau_trailing_t"] == tau
+    assert int(pert.loc[t, "price_t"] > pert.loc[t, "tau_trailing_t"]) == 1 - y0
+
+
+# 9. NDF --------------------------------------------------------------------------------------
+def test_ndf_uses_national_boundary_only(base: pd.DataFrame) -> None:
+    """Decoy non-national NDF rows (7.77e6 MW) never reach the features."""
+    assert base["ndf_mw"].notna().mean() > 0.95
+    assert (base["ndf_mw"].dropna() < 1e6).all()
+
+
+@pytest.mark.parametrize("t", pick_targets(6, seed=31))
+def test_ndf_snapshot_is_latest_vintage_at_d(
+    raw_session: RawTables, base: pd.DataFrame, t: pd.Timestamp
+) -> None:
+    """ndf_mw is the latest national vintage published by d."""
+    nd = raw_session.ndf
+    nd = nd[(nd["boundary"] == "N") & (nd["startTime"] == t) & (nd["publishTime"] <= t - LEAD)]
+    latest = nd.sort_values("publishTime").iloc[-1]
+    assert base.loc[t, "ndf_mw"] == latest["demand"]
+    assert base.loc[t, "ndf_mw__publish_time"] == latest["publishTime"]
