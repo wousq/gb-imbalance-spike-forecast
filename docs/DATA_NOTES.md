@@ -117,3 +117,25 @@ previous day's vintages, so forecast age at `d` is often 12–20 h; that's why p
 0). The `publishTime ≤ d` mask blanks them: FUELHH-derived features are 0.08–0.14% null.
 
 Other core features are 0% null.
+
+## NDF (M11, probed 2026-11-29 with `scripts/probe_ndf.py`)
+
+- **URL:** `GET /datasets/NDF?publishDateTimeFrom=YYYY-MM-DDT00:00Z&publishDateTimeTo=YYYY-MM-DDT23:59Z`
+  works (primary); 7-day range cap like the other datasets. Fallbacks not needed
+  (`/forecast/demand/day-ahead/history?publishTime=` returns one vintage; `/evolution` needs settlement params).
+- **Fields:** `dataset`, `demand` (int, MW), `publishTime`, `startTime`, `settlementDate`, `settlementPeriod`,
+  `boundary`. The value field is **`demand`**. `boundary` is always `"N"` (national) in every row fetched
+  (2,921,158 rows); we still filter on `"N"`.
+- **Resolution:** half-hourly delivery (minutes 0 and 30), so per-vintage upsampling is a no-op.
+- **Vintages:** a new vintage every 30 min, normally published at hh:15–18 and hh:45–48 UTC. Each covers
+  the next half-hour (first delivery ≈ 13 min after publish) through 03:30–04:30Z of the next day (≈ 27 h).
+  Over the backfill: 1,013 of 1,038 publish days have exactly 48 vintages (8 have 46, 13 have 47, 4 have
+  49–50); 496 vintages (~1%) were published off the usual minute, up to ~40 min late; 24 gaps between
+  consecutive vintages exceed 60 min (max 270 min).
+- **Late copies / revisions:** no duplicate (publishTime, startTime) rows, and no bulk re-uploads with a
+  much later publishTime (unlike the DATL fallback). 553 rows have `publishTime > startTime` (delayed
+  vintages that include an already-started half-hour); the as-of rule ignores them for any `d` before
+  their publish time.
+- **At decision time:** NDF age at `d` is p50 14 min, p95 15 min, max 285 min; `ndf_mw` is **0% null** across
+  the full spine, including the DATL outage 2026-01-01 → 2026-03-13 (where DATL is 98.6% null).
+- Backfill: 1,029 days fetched (plus 9 cached from the short run), 0 empty, 0 failed in round 1.
