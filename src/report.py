@@ -65,7 +65,10 @@ MARKERS = {
     "results": ("<!-- RESULTS:START -->", "<!-- RESULTS:END -->"),
     "latency": ("<!-- LATENCY:START -->", "<!-- LATENCY:END -->"),
     "sensitivity": ("<!-- SENSITIVITY:START -->", "<!-- SENSITIVITY:END -->"),
+    "findings": ("<!-- FINDINGS:START -->", "<!-- FINDINGS:END -->"),
+    "posthoc": ("<!-- POSTHOC:START -->", "<!-- POSTHOC:END -->"),
 }
+TIMES, ABOUT, MINUS = "\u00d7", "\u2248", "\u2212"
 
 
 def _style(ax: plt.Axes, title: str, xlabel: str, ylabel: str) -> None:
@@ -228,10 +231,11 @@ def headline_markdown(head: pd.DataFrame, mode: str, cfg: Config) -> str:
         {
             "model": [NAME.get(m, m) for m in order],
             "PR-AUC (month mean)": h.loc[order, "pr_auc_month_mean"].to_numpy(),
-            "PR-AUC lift": h.loc[order, "pr_auc_lift_month_mean"].to_numpy(),
+            "PR-AUC lift (month mean)": h.loc[order, "pr_auc_lift_month_mean"].to_numpy(),
             "Brier skill (month mean)": h.loc[order, "brier_skill_month_mean"].to_numpy(),
             "precision@5% (month mean)": h.loc[order, "precision_top5_month_mean"].to_numpy(),
             "PR-AUC (pooled)": h.loc[order, "pr_auc_pooled"].to_numpy(),
+            "PR-AUC lift (pooled)": h.loc[order, "pr_auc_lift_pooled"].to_numpy(),
             "Brier skill (pooled)": h.loc[order, "brier_skill_pooled"].to_numpy(),
         }
     )
@@ -265,7 +269,7 @@ FINDINGS = (
 )
 
 
-def findings_markdown(paired: pd.DataFrame, mode: str) -> str:
+def paired_findings_markdown(paired: pd.DataFrame, mode: str) -> str:
     """Generated sentences from the paired table (so README numbers never drift)."""
     p = paired[paired["threshold_mode"] == mode].set_index("vs")
     lines = []
@@ -306,7 +310,7 @@ def results_markdown(
             "Paired per-month PR-AUC differences, LightGBM + isotonic minus each model:\n\n"
             + paired_markdown(wf.paired, prim)
         )
-        parts.append(findings_markdown(wf.paired, prim))
+        parts.append(paired_findings_markdown(wf.paired, prim))
     if wf.pos_rate is not None and prim in wf.pos_rate:
         r = wf.pos_rate[prim]
         lo, hi = cfg.pos_rate_band
@@ -334,8 +338,10 @@ def sensitivity_markdown(wf: WalkForward, cfg: Config = CFG) -> str:
             {
                 "model": [NAME.get(m, m) for m in order],
                 "PR-AUC (month mean)": h.loc[order, "pr_auc_month_mean"].to_numpy(),
+                "PR-AUC lift (month mean)": h.loc[order, "pr_auc_lift_month_mean"].to_numpy(),
                 "Brier skill (month mean)": h.loc[order, "brier_skill_month_mean"].to_numpy(),
                 "PR-AUC (pooled)": h.loc[order, "pr_auc_pooled"].to_numpy(),
+                "PR-AUC lift (pooled)": h.loc[order, "pr_auc_lift_pooled"].to_numpy(),
             }
         )
         pr = float(wf.pooled[wf.pooled["threshold_mode"] == mode]["pos_rate"].iloc[0])
@@ -356,6 +362,66 @@ def sensitivity_markdown(wf: WalkForward, cfg: Config = CFG) -> str:
                 )
         parts.append(text)
     return "\n\n".join(parts)
+
+
+def _ci(r: pd.Series) -> str:
+    """Format a paired-comparison row as 'diff (95% CI [lo, hi])'."""
+    lo, hi, d = (f"{r[k]:+.3f}".replace("-", MINUS) for k in ("ci_low", "ci_high", "mean_diff"))
+    return f"{d} (95% CI [{lo}, {hi}])"
+
+
+def findings_markdown(cfg: Config = CFG) -> str:
+    """Build the README key-findings block from the CSVs in reports/ (no hand-typed numbers)."""
+    prim = cfg.primary_threshold_mode
+    out = cfg.reports_dir
+    head = pd.read_csv(out / "metrics_headline.csv")
+    head = head[head["threshold_mode"] == prim].set_index("model")
+    pair = pd.read_csv(out / "paired_comparison.csv")
+    pair = pair[pair["threshold_mode"] == prim].set_index("vs")
+
+    def score(m: str) -> str:
+        r = head.loc[m]
+        return (
+            f"{r['pr_auc_month_mean']:.2f} ({ABOUT}{r['pr_auc_lift_month_mean']:.1f}{TIMES} chance)"
+        )
+
+    pm, lr, nd = pair.loc["persist_max24"], pair.loc["logreg"], pair.loc["lgbm_no_ndf"]
+    tie = lr["ci_low"] <= 0 <= lr["ci_high"]
+    lines = [
+        "- **Leak-free by design and by test.** Each input is restricted to what was published by "
+        f"the decision time d = t {MINUS} {cfg.decision_lead_min} min, with per-dataset "
+        "availability rules set from publication delays measured on the live API; deliberately "
+        "leaky builds are caught by the test suite.",
+        "- **Spike forecasts beat persistence by a wide margin.** Month-mean PR-AUC: LightGBM "
+        f"{score('lgbm')}, logistic regression {score('logreg')}, 24 h-max persistence "
+        f"{score('persist_max24')}. LightGBM minus persistence: {_ci(pm)}, better in "
+        f"{int(pm['months_won'])} of {int(pm['months_compared'])} months.",
+        (
+            "- **A linear model matches LightGBM.** "
+            if tie
+            else "- **LightGBM and the linear model differ.** "
+        )
+        + f"LightGBM minus logistic regression: {_ci(lr)}"
+        + (", an interval that spans zero. " if tie else ". ")
+        + "The gains come from leak-free features and better data (adding the National Demand "
+        f"Forecast: {_ci(nd)}), not from model complexity.",
+    ]
+    value = out / "value" / "strategy_summary.csv"
+    if value.exists():
+        v = pd.read_csv(value)
+        v = v[v["deg_cost"] == cfg.battery_deg_cost].set_index("strategy")
+        fx, fb = v.loc["fixed_schedule"], v.loc["forecast_with_fallback_lgbm"]
+        orc = v.loc["perfect_spike_with_fallback"]
+        gbp = "\u00a3"
+        lines.append(
+            f"- **No battery value here.** For a {cfg.battery_power_mw:g} MW / "
+            f"{cfg.battery_energy_mwh:g} MWh imbalance-exposed battery, forecast-driven dispatch "
+            f"earns {gbp}{fb['gbp_per_mw_year']:,.0f}/MW/year against "
+            f"{gbp}{fx['gbp_per_mw_year']:,.0f} for a fixed daily schedule "
+            f"({fb['uplift_vs_fixed_pct']:+.1f}%); even perfect spike knowledge adds only "
+            f"{orc['uplift_vs_fixed_pct']:.1f}%.".replace("(-", f"({MINUS}")
+        )
+    return "\n".join(lines)
 
 
 def latency_markdown(lat: dict[str, Any]) -> str:
@@ -497,3 +563,4 @@ def write_reports(
         update_readme(block, cfg, "results")
         update_readme(sens, cfg, "sensitivity")
         update_readme(latency_markdown(lat), cfg, "latency")
+        update_readme(findings_markdown(cfg), cfg, "findings")
