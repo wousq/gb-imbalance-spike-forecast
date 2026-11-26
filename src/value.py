@@ -90,6 +90,7 @@ def simulate(
     fallback: bool,
     cfg: Config = CFG,
     soc0: float = 0.0,
+    forced_fixed: np.ndarray | None = None,
 ) -> Sim:
     """Simulate the battery over consecutive half-hours and return its energy flows (MWh).
 
@@ -114,8 +115,9 @@ def simulate(
                     imp[i] = e
                     soc = min(e_cap, soc + e * eta)
             else:
-                is_alert = p is not None and p[i] >= th[i]
-                fixed = peak_slots[i] and (p is None or (fallback and not alerted_today))
+                forced = forced_fixed is not None and forced_fixed[i]
+                is_alert = p is not None and not forced and p[i] >= th[i]
+                fixed = peak_slots[i] and (p is None or forced or (fallback and not alerted_today))
                 if (is_alert or fixed) and soc > 0:
                     e = min(step, soc * eta)
                     exp_[i] = e
@@ -147,6 +149,42 @@ def strategies(cfg: Config = CFG) -> dict[str, tuple[str | None, bool]]:
     out[ORACLE] = ("oracle", False)
     out[ORACLE_FB] = ("oracle", True)
     return out
+
+
+def posthoc_strategies(cfg: Config = CFG) -> dict[str, tuple[str, bool]]:
+    """List post-hoc rolling-rank strategies (designed after the results): name -> (model, fb)."""
+    out: dict[str, tuple[str, bool]] = {}
+    for m in cfg.value_models:
+        out[f"rolling_rank_{m}"] = (m, False)
+        out[f"rolling_rank_with_fallback_{m}"] = (m, True)
+    return out
+
+
+def rolling_rank_threshold(
+    t: pd.DatetimeIndex, p: np.ndarray, noncharge: np.ndarray, day: np.ndarray, cfg: Config = CFG
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Return (q_t, warm-up mask, quantile level) for the rolling-rank rule.
+
+    q_t is the quantile at level 1 - K/N of p_hat over non-charge half-hours in [t - days, t),
+    strictly before t; N is the median non-charge count per local day. Warm-up rows (fewer than
+    ``rolling_rank_days`` days of predictions so far) follow the fixed schedule.
+    """
+    ns = pd.DatetimeIndex(t).as_unit("ns").asi8
+    win = pd.Timedelta(days=cfg.rolling_rank_days).value
+    per_day = pd.Series(noncharge).groupby(day).sum()
+    level = 1 - cfg.rolling_rank_k / float(per_day.median())
+    has = ~np.isnan(p)
+    ok = np.flatnonzero(noncharge & has)
+    times, vals = ns[ok], p[ok]
+    q = np.full(len(ns), np.nan)
+    first = ns[np.flatnonzero(has)[0]] if has.any() else np.iinfo("int64").max - win
+    warm = ns < first + win
+    for i in np.flatnonzero(noncharge & ~warm):
+        lo = np.searchsorted(times, ns[i] - win, side="left")
+        hi = np.searchsorted(times, ns[i], side="left")
+        if hi > lo:
+            q[i] = np.quantile(vals[lo:hi], level)
+    return q, warm, level
 
 
 def build_frame(
@@ -281,6 +319,14 @@ def run_value(preds: pd.DataFrame, price: pd.Series, mode: str, cfg: Config = CF
         for name, (src, fb) in strategies(cfg).items()
         if src not in (None, "oracle")
     }
+    post = posthoc_strategies(cfg)
+    ranks = {
+        src: rolling_rank_threshold(
+            frame.index, frame[f"p_{src}"].to_numpy(dtype="float64"), ~ch, day, cfg
+        )
+        for src in {v[0] for v in post.values()}
+    }
+    every = {**strategies(cfg), **post}
     summ, monthly, thetas, cum = [], {}, [], {}
     for deg in cfg.battery_deg_costs:
         res = {}
@@ -303,6 +349,16 @@ def run_value(preds: pd.DataFrame, price: pd.Series, mode: str, cfg: Config = CF
             monthly[(name, deg)] = pd.Series(cash, index=frame.index).groupby(frame["fold"]).sum()
             if deg == cfg.battery_deg_cost:
                 cum[name] = pd.Series(cash, index=frame.index).cumsum()
+        for name, (source, fb) in post.items():
+            q, warm, _ = ranks[source]
+            sim = simulate(
+                valid, _p(frame, source), slot, day, ch, pk, q, fb, cfg, forced_fixed=warm
+            )
+            cash = settle(sim, pr, deg)
+            res[name] = (sim, cash)
+            monthly[(name, deg)] = pd.Series(cash, index=frame.index).groupby(frame["fold"]).sum()
+            if deg == cfg.battery_deg_cost:
+                cum[name] = pd.Series(cash, index=frame.index).cumsum()
         base = res[FIXED][1].sum()
         orc = res[ORACLE][1].sum()
         orc_fb = res[ORACLE_FB][1].sum()
@@ -310,10 +366,11 @@ def run_value(preds: pd.DataFrame, price: pd.Series, mode: str, cfg: Config = CF
             dis = sim.exports > 0
             total = float(cash.sum())
             exported = float(sim.exports.sum())
-            fb = strategies(cfg)[name][1]
+            fb = every[name][1]
             summ.append(
                 {
                     "strategy": name,
+                    "posthoc": name in post,
                     "deg_cost": deg,
                     "profit_gbp": total,
                     "gbp_per_mw_year": total / cfg.battery_power_mw / years,

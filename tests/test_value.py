@@ -16,6 +16,8 @@ from src.value import (
     choose_slots,
     local_day,
     local_slot,
+    posthoc_strategies,
+    rolling_rank_threshold,
     run_value,
     select_theta,
     settle,
@@ -175,7 +177,11 @@ def test_oracle_dominates_and_outputs(toy_result) -> None:
     """The oracle beats every forecast-only strategy and every output is present."""
     res, *_ = toy_result
     s = res.summary[res.summary["deg_cost"] == CFG.battery_deg_cost].set_index("strategy")
-    assert set(s.index) == set(strategies())
+    assert set(s.index) == set(strategies()) | set(posthoc_strategies())
+    assert (
+        s.loc[list(posthoc_strategies()), "posthoc"].all()
+        and not s.loc[list(strategies()), "posthoc"].any()
+    )
     for name in s.index:
         if name.startswith("forecast_"):
             assert s.loc[ORACLE, "profit_gbp"] >= s.loc[name, "profit_gbp"], name
@@ -213,3 +219,62 @@ def test_theta_by_month_ignores_later_predictions(toy_result) -> None:
     b = res2.theta.set_index(key)["theta"]
     upto = a.index.get_level_values("month") <= "2024-05"  # theta for May uses Feb-Apr only
     pd.testing.assert_series_equal(a[upto], b[upto])
+
+
+# ---- post-hoc rolling-rank rule -------------------------------------------------------------
+
+
+def _rank_setup(n_days: int = 20, seed: int = 8):
+    """Return toy half-hours, slots, days, masks and random p_hat for the rolling-rank tests."""
+    t = _toy_days(n_days)
+    slot, day, ch, pk = _masks(t, {0, 1, 2, 3}, {36, 37, 38, 39})
+    p = np.random.default_rng(seed).random(len(t))
+    return t, slot, day, ch, pk, p
+
+
+def test_rolling_rank_threshold_uses_only_earlier_predictions() -> None:
+    """q_t depends only on p_hat strictly before t."""
+    t, slot, day, ch, pk, p = _rank_setup()
+    q, warm, level = rolling_rank_threshold(t, p, ~ch, day)
+    assert level == pytest.approx(1 - CFG.rolling_rank_k / 44)
+    for k in (400, 500, 777):
+        p2 = p.copy()
+        p2[k:] = 1 - p2[k:]  # change p_hat at and after index k
+        q2, _, _ = rolling_rank_threshold(t, p2, ~ch, day)
+        np.testing.assert_array_equal(q2[: k + 1], q[: k + 1])
+    assert np.isnan(q[warm]).all() and not np.isnan(q[~warm & ~ch]).any()
+
+
+def test_rolling_rank_never_discharges_in_charge_slot() -> None:
+    """The rolling-rank rule never discharges in a CHARGE_SLOT."""
+    t, slot, day, ch, pk, p = _rank_setup()
+    q, warm, _ = rolling_rank_threshold(t, p, ~ch, day)
+    for fb in (False, True):
+        sim = simulate(
+            np.ones(len(t), bool), p, slot, day, ch, pk, q, fb, soc0=2.0, forced_fixed=warm
+        )
+        assert (sim.exports[ch] == 0).all() and sim.exports.sum() > 0
+
+
+def test_rolling_rank_discharges_about_k_per_day() -> None:
+    """With SoC never binding, about K half-hours a day clear the rolling quantile."""
+    t, slot, day, ch, pk, p = _rank_setup(n_days=40)
+    q, warm, _ = rolling_rank_threshold(t, p, ~ch, day)
+    big = dataclasses.replace(CFG, battery_energy_mwh=1e6)
+    sim = simulate(
+        np.ones(len(t), bool), p, slot, day, ch, pk, q, False, big, soc0=1e5, forced_fixed=warm
+    )
+    per_day = pd.Series(sim.exports[~warm] > 0).groupby(day[~warm]).sum()
+    assert abs(per_day.mean() - CFG.rolling_rank_k) < 0.5
+
+
+def test_rolling_rank_uses_fixed_schedule_during_warm_up() -> None:
+    """For the first rolling_rank_days days the rule behaves exactly like the fixed schedule."""
+    t, slot, day, ch, pk, p = _rank_setup()
+    q, warm, _ = rolling_rank_threshold(t, p, ~ch, day)
+    assert warm.sum() == CFG.rolling_rank_days * 48
+    ranked = simulate(np.ones(len(t), bool), p, slot, day, ch, pk, q, False, forced_fixed=warm)
+    fixed = simulate(np.ones(len(t), bool), None, slot, day, ch, pk, np.nan, False)
+    np.testing.assert_array_equal(ranked.exports[warm], fixed.exports[warm])
+    np.testing.assert_array_equal(ranked.imports[warm], fixed.imports[warm])
+    assert not np.array_equal(ranked.exports[~warm], fixed.exports[~warm])

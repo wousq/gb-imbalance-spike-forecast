@@ -321,6 +321,9 @@ class Config:
     theta_default: float = 0.5
     oracle_theta: float = 0.5
     value_min_prior_months: int = 3
+    # post-hoc rolling-rank rule (fixed, not tuned): target discharges per day, window days
+    rolling_rank_k: int = 4
+    rolling_rank_days: int = 7
 
     # ---- latency (SPEC §8.3) -----------------------------------------------------------------
     latency_batch_runs: int = 5

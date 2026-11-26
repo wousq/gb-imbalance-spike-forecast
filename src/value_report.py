@@ -48,6 +48,19 @@ STYLE = {
     "forecast_with_fallback_persist_max24": ("#f2a600", "-"),
     ORACLE_FB: ("#6a4ce2", "--"),
 }
+POSTHOC_LABEL = {
+    "rolling_rank_with_fallback_logreg": "Rolling rank + fallback: logistic regression (post hoc)",
+    "rolling_rank_with_fallback_lgbm": "Rolling rank + fallback: LightGBM (post hoc)",
+    "rolling_rank_with_fallback_persist_max24": "Rolling rank + fallback: persistence (post hoc)",
+    "rolling_rank_logreg": "Rolling rank: logistic regression (post hoc)",
+    "rolling_rank_lgbm": "Rolling rank: LightGBM (post hoc)",
+    "rolling_rank_persist_max24": "Rolling rank: persistence (post hoc)",
+}
+POSTHOC_STYLE = {
+    "rolling_rank_with_fallback_lgbm": ("#257de0", "--"),
+    "rolling_rank_with_fallback_logreg": ("#f47230", "--"),
+    "rolling_rank_with_fallback_persist_max24": ("#f2a600", "--"),
+}
 
 
 def _row(summary: pd.DataFrame, name: str, deg: float) -> pd.Series:
@@ -109,7 +122,7 @@ def value_markdown(res: ValueResult, mode: str, cfg: Config = CFG) -> str:
     )
     why = explain_markdown(res, cfg)
     head = f"{head}\n\n{why}"
-    main = s[s["deg_cost"] == deg].copy()
+    main = s[(s["deg_cost"] == deg) & ~s["posthoc"]].copy()
     order = [k for k in LABEL if k in set(main["strategy"])]
     main = main.set_index("strategy").loc[order].reset_index()
     t = pd.DataFrame(
@@ -143,14 +156,60 @@ def value_markdown(res: ValueResult, mode: str, cfg: Config = CFG) -> str:
     )
 
 
+def posthoc_markdown(res: ValueResult, cfg: Config = CFG) -> str:
+    """Build the post-hoc rolling-rank section: table and a verdict against the fixed schedule."""
+    s, deg = res.summary, cfg.battery_deg_cost
+    fx = _row(s, FIXED, deg)
+    days = len(res.cumulative) / (24 * 60 / cfg.period_min)
+    rows = [k for k in POSTHOC_LABEL if k in set(s["strategy"])]
+    t = pd.DataFrame(
+        {
+            "strategy": [POSTHOC_LABEL[k] for k in rows],
+            f"{GBP}/MW/year": [f"{_row(s, k, deg)['gbp_per_mw_year']:,.0f}" for k in rows],
+            "vs fixed": [f"{_row(s, k, deg)['uplift_vs_fixed_pct']:+.1f}%" for k in rows],
+            "discharge half-hours/day": [
+                _row(s, k, deg)["discharge_halfhours"] / days for k in rows
+            ],
+            "discharges on true spikes": [
+                f"{_row(s, k, deg)['share_discharge_on_spikes']:.1%}" for k in rows
+            ],
+        }
+    )
+    best = max(rows, key=lambda k: _row(s, k, deg)["gbp_per_mw_year"])
+    b = _row(s, best, deg)
+    if b["uplift_vs_fixed_pct"] > 0:
+        verdict = (
+            f"The best of them, {POSTHOC_LABEL[best]}, earns {b['uplift_vs_fixed_pct']:+.1f}% "
+            "over the fixed schedule; because the rule was designed after seeing these "
+            "results, this is a hypothesis to test on new data, not a change to the "
+            "conclusion."
+        )
+    else:
+        verdict = (
+            f"None of them beats the fixed schedule (best: {POSTHOC_LABEL[best]}, "
+            f"{b['uplift_vs_fixed_pct']:+.1f}%), so the conclusion does not change."
+        )
+    return (
+        f"Fixed schedule for reference: {GBP}{fx['gbp_per_mw_year']:,.0f}/MW/year "
+        f"(degradation {GBP}{deg:.0f}/MWh).\n\n{_md_table(t, 1)}\n\n{verdict}"
+    )
+
+
 def plot_cumulative(res: ValueResult, cfg: Config) -> None:
     """Plot cumulative profit for the main strategies."""
     fig, ax = plt.subplots(figsize=(8, 4.4))
-    for name, (color, ls) in STYLE.items():
+    for name, (color, ls) in (STYLE | POSTHOC_STYLE).items():
         if name not in res.cumulative:
             continue
         c = res.cumulative[name]
-        ax.plot(c.index, c.to_numpy(), color=color, ls=ls, lw=1.6, label=LABEL[name])
+        ax.plot(
+            c.index,
+            c.to_numpy(),
+            color=color,
+            ls=ls,
+            lw=1.6,
+            label=LABEL.get(name) or POSTHOC_LABEL[name],
+        )
     ax.axhline(0, color=AXIS, lw=1)
     _style(
         ax,
@@ -225,3 +284,4 @@ def write_value_reports(
             text = pat.sub(lambda _: f"{start}\n{block}\n{end}", text)
             cfg.readme_path.write_text(text, encoding="utf-8", newline="\n")
         update_readme(findings_markdown(cfg), cfg, "findings")
+        update_readme(posthoc_markdown(res, cfg), cfg, "posthoc")
